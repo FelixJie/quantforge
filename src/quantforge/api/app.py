@@ -49,7 +49,8 @@ from quantforge.api.routes import (
 from quantforge.api.routes import (
     llm_stats, notification, predictions, yaml_strategy, stock_analysis,
     watchlist, alert, stock_data, blog, fenchuan, chat, home, admin,
-    stock_compare, morning, review, price_surge, feishu, quarterly,
+    stock_compare, morning, review, price_surge, feishu, quarterly, trend,
+    android, daily_summary,
 )
 
 
@@ -72,6 +73,7 @@ _FEATURE_RULES = [
     ("/api/market",          "行情"),
     ("/api/stock-data",      "行情"),
     ("/api/predictions",     "预测"),
+    ("/api/trend",           "趋势预测"),
     ("/api/signal",          "信号"),
     ("/api/notification",    "通知"),
     ("/api/alert",           "提醒"),
@@ -219,7 +221,7 @@ async def lifespan(app: FastAPI):
             app.state.report_sync_task = asyncio.create_task(research.report_sync_scheduler())
 
         # 每日定时产业链精读（默认开，QF_NO_RESEARCH_DAILY=1 关闭）：每天到起跑时刻
-        # (QF_RESEARCH_START_HOUR，默认0点)后按关键词清单顺序「连跑」——前一个跑完立刻接力
+        # (QF_RESEARCH_START_HOUR，默认2点)后按关键词清单顺序「连跑」——前一个跑完立刻接力
         # 下一个，串行不并发；前端只读结果，不由用户点按钮触发重活。
         if _bg_on("RESEARCH_DAILY"):
             from quantforge.api.routes import research
@@ -251,12 +253,19 @@ async def lifespan(app: FastAPI):
         # 默认开（QF_NO_FEISHU_CRAWL=1 关）。
         if _bg_on("FEISHU_CRAWL"):
             app.state.feishu_crawl_task = asyncio.create_task(feishu.crawl_loop())
+            # 图片/视频文字提取（OCR）：每 10 分钟回填一批待识别媒体消息。
+            app.state.feishu_ocr_task = asyncio.create_task(feishu.ocr_loop())
 
         # 荐股预测每日自动结算（默认开，QF_NO_VERIFY_DAILY=1 关）：启动补一次 +
         # 每天 16:00 复算，路径扫描止盈/止损并定格，用户进验证页即最新。
         if _bg_on("VERIFY_DAILY"):
             from quantforge.api.routes import predictions as _predictions
             app.state.verify_daily_task = asyncio.create_task(_predictions.daily_verify_scheduler())
+
+        # 趋势预测每日自动结算：启动补一次 + 每天 16:30 复算到期窗口(晚于荐股 16:00
+        # 避开并发),用户进「趋势预测·准确率」页即最新。默认开,QF_NO_TREND_VERIFY=1 关。
+        if _bg_on("TREND_VERIFY"):
+            app.state.trend_verify_task = asyncio.create_task(trend.daily_trend_verify_scheduler())
 
         # 自选股/个股预警轮询：盘中每 60s 批量拉行情比对各用户的到价/涨跌幅规则，
         # 命中即写通知并推送已配置渠道。默认开（QF_NO_ALERT_POLL=1 关）；批量行情走
@@ -265,7 +274,7 @@ async def lifespan(app: FastAPI):
             from quantforge.api.routes import alert as _alert
             app.state.alert_poll_task = asyncio.create_task(_alert.alert_poll_loop(60))
 
-        # 每日报告存档：盘前 08:40 晨报、盘后 15:30 复盘各自定时落档（无人访问也留底），
+        # 每日报告存档：晨报 8:00；复盘 0:00-22:00 每小时刷新（15:00/22:00 重生 AI 并落档），
         # 启动补当天缺失的。默认开（QF_NO_DAILY_REPORT=1 关）。
         if _bg_on("DAILY_REPORT"):
             from quantforge.api.routes import review as _review
@@ -299,10 +308,12 @@ async def lifespan(app: FastAPI):
             from quantforge.data.feed import sw_industry as _sw
             app.state.sw_industry_task = asyncio.create_task(_sw.sw_industry_warmer())
 
-        # 涨价逻辑每日归档：每晚 22:00 采集当日提价线索 + AI 归纳，落 price_surge:analysis:{date}，
-        # 仅交易日 / 开盘前 1 日触发（跳过纯休市夜）。无人访问也留底，供「历史存档 / 时间脉络」每天有数据。
-        # 启动补当天缺失的。默认开，QF_NO_PRICE_SURGE_DAILY=1 关。
-        if _bg_on("PRICE_SURGE_DAILY"):
+        # 涨价逻辑每日归档：22:00 采集当日提价线索 + AI 归纳，落 price_surge:analysis:{date}，供
+        # 「历史存档 / 时间脉络」每天有底。**默认改由 systemd timer(quantforge-price-surge.timer,
+        # 每晚 22:00) 调 deploy/refresh_price_surge.sh → POST /api/price-surge/archive 同步归档**，
+        # 避免进程内定时与 systemd 双触发、重复跑 AI 浪费 token。无 systemd 的环境(本地/单进程)可设
+        # QF_PRICE_SURGE_DAILY=1 退回进程内 daily_archive_scheduler（仍按交易日/开盘前 1 日门控）。
+        if os.getenv("QF_PRICE_SURGE_DAILY") == "1":
             app.state.price_surge_daily_task = asyncio.create_task(price_surge.daily_archive_scheduler())
 
         # 活跃日志裁剪：每天裁掉 90 天前的 activity_log，约束 DB 体积。
@@ -350,6 +361,8 @@ async def lifespan(app: FastAPI):
         # 本 worker 抢到锁 → 作为 leader 启动后台任务 + 起心跳续约。
         _start_background_tasks()
         app.state.bg_heartbeat_task = asyncio.create_task(_leader_heartbeat())
+        # 预热安卓 APK 下载缓存(仅 leader,避免多 worker 重复拉取 GitHub)
+        app.state.apk_warm_task = asyncio.create_task(android.warm_if_needed())
     else:
         # 非 leader → 只起低频接管轮询，平时不跑任何重活。
         app.state.bg_takeover_task = asyncio.create_task(_leader_takeover_poll())
@@ -360,11 +373,12 @@ async def lifespan(app: FastAPI):
     for attr in ("snapshot_task", "kline_warmer_task", "market_kline_warmer_task",
                  "detail_warmer_task", "report_warmer_task", "report_sync_task",
                  "blog_crawl_task", "fenchuan_crawl_task", "feishu_crawl_task",
+                 "feishu_ocr_task",
                  "research_daily_task", "verify_daily_task", "alert_poll_task",
                  "activity_prune_task", "daily_report_task", "ultra_scan_task",
                  "sector_warmer_task", "quarterly_task", "sw_industry_task",
                  "price_surge_daily_task", "research_queue_task",
-                 "bg_heartbeat_task", "bg_takeover_task"):
+                 "bg_heartbeat_task", "bg_takeover_task", "apk_warm_task"):
         task = getattr(app.state, attr, None)
         if task:
             task.cancel()
@@ -433,6 +447,7 @@ def create_app() -> FastAPI:
     app.include_router(blog.router, prefix="/api")
     app.include_router(fenchuan.router, prefix="/api")
     app.include_router(feishu.router, prefix="/api")
+    app.include_router(daily_summary.router, prefix="/api")
     app.include_router(chat.router, prefix="/api")
     app.include_router(home.router, prefix="/api")
     app.include_router(admin.router, prefix="/api")
@@ -440,6 +455,8 @@ def create_app() -> FastAPI:
     app.include_router(review.router, prefix="/api")
     app.include_router(price_surge.router, prefix="/api")
     app.include_router(quarterly.router, prefix="/api")
+    app.include_router(trend.router, prefix="/api")
+    app.include_router(android.router, prefix="/api")
 
     # Serve built frontend — resolve relative to this file's location
     # app.py lives at: <project_root>/src/quantforge/api/app.py

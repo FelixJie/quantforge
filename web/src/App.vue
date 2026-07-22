@@ -134,6 +134,12 @@
                 <div class="user-dropdown-email">{{ authStore.user?.email }}</div>
               </div>
               <div class="user-dropdown-divider"></div>
+              <a class="user-dropdown-item" :href="androidApkUrl" target="_blank" rel="noopener">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+                下载安卓 App
+              </a>
               <button class="user-dropdown-item logout" @click="handleLogout">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
@@ -268,6 +274,8 @@ const sidebarOpen = ref(false)
 const sidebarCollapsed = ref(localStorage.getItem('sidebar-collapsed') === 'true')
 const showUserMenu = ref(false)
 const userMenuRef = ref(null)
+// 安卓 APK 站内下载:网站走相对 /api(同源由后端代理 GitHub Releases),App 模式走云端绝对地址
+const androidApkUrl = (import.meta.env.VITE_API_BASE || '') + '/api/android/quantforge.apk'
 watch(sidebarCollapsed, v => localStorage.setItem('sidebar-collapsed', String(v)))
 let clockTimer = null
 
@@ -333,6 +341,7 @@ const icons = {
   coins: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M18.09 10.37A6 6 0 1 1 10.34 18"/><path d="M7 6h1v4"/><path d="m16.71 13.88.7.71-2.82 2.82"/></svg>`,
   user: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
   trending: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>`,
+  trendingUp: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/><circle cx="20" cy="6" r="1.6"/><circle cx="12" cy="20" r="1.6"/></svg>`,
   star: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>`,
   verify2: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c.5 2.5 2.5 4.5 5 5-2.5.5-4.5 2.5-5 5-.5-2.5-2.5-4.5-5-5 2.5-.5 4.5-2.5 5-5z"/><path d="M9 9l6 6"/><path d="M15 9l-6 6"/></svg>`,
   fileText: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg>`,
@@ -361,7 +370,9 @@ const baseNavGroups = [
       { path: '/ai-picks', label: 'AI 推荐', svg: icons.sparkles },
       { path: '/quarterly', label: '季报分析', svg: icons.fileText },
       { path: '/market-hub',     label: '市场总览', svg: icons.chart },
+      { path: '/sector-crowding', label: '板块拥挤度', svg: icons.activity },
       { path: '/price-surge',    label: '涨价逻辑', svg: icons.trending },
+      { path: '/trend',          label: '趋势预测', svg: icons.trendingUp },
       { path: '/industry-research', label: '产业链分析', svg: icons.search },
     ],
   },
@@ -370,6 +381,7 @@ const baseNavGroups = [
     items: [
       { path: '/cls', label: '财联社电报', svg: icons.newspaper },
       { path: '/reports', label: '研报', svg: icons.fileText },
+      { path: '/daily-summary', label: '每日汇总', svg: icons.newspaper },
       { path: '/blog', label: '机构荐股', svg: icons.newspaper, expandable: true, cats: 'xingqiu' },
       { path: '/fenchuan', label: '公众号', svg: icons.newspaper, expandable: true, cats: 'fenchuan' },
       { path: '/feishu', label: '飞书群', svg: icons.newspaper },
@@ -484,6 +496,7 @@ onUnmounted(() => clearInterval(clockTimer))
 .app-shell {
   display: flex;
   height: 100vh;
+  height: 100dvh; /* 动态视口:覆盖前者,修移动端软键盘遮挡 */
   overflow: hidden;
   background: var(--bg-base);
 }
@@ -786,6 +799,7 @@ onUnmounted(() => clearInterval(clockTimer))
   cursor: pointer;
   transition: all var(--trans-fast);
   text-align: left;
+  text-decoration: none;
 }
 .user-dropdown-item:hover {
   background: var(--bg-hover);

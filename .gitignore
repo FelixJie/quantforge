@@ -53,6 +53,9 @@ web/src/data/
 data/*.db
 data/*.db-shm
 data/*.db-wal
+# 安卓 APK 站内下载缓存(后端代理 GitHub Releases 落盘,4.6MB,绝不入库)
+data/quantforge.apk
+data/quantforge.apk.*
 
 # 敏感数据（含用户密码哈希、账户信息、本地交易状态，不得入库）
 data/users.json

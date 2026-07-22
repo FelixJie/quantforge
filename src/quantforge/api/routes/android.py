@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 import requests
-from fastapi import APIRouter, BackgroundTasks, Response
+from fastapi import APIRouter, BackgroundTasks, Request, Response
 from fastapi.responses import FileResponse
 
 from quantforge.data.feed.executor import run_external
@@ -136,12 +136,19 @@ async def warm_if_needed() -> None:
         logger.warning(f"APK 缓存预热失败(不影响启动): {e}")
 
 
-@router.get("/android/quantforge.apk")
-async def download_android_apk(background: BackgroundTasks):
+@router.api_route("/android/quantforge.apk", methods=["GET", "HEAD"])
+async def download_android_apk(request: Request, background: BackgroundTasks):
     # 有缓存(无论新旧):直接发本地文件,秒回、不碰 GitHub;过期则后台静默拉新版
     if _APK_PATH.exists():
         if not _cache_fresh() and _try_acquire_refresh_slot():
             background.add_task(_refresh_safe)
+        if request.method == "HEAD":
+            # HEAD 只回头部(大小/类型/附件名),不传 body
+            return Response(headers={
+                "content-type": APK_MEDIA,
+                "content-disposition": f'attachment; filename="{_ASSET_NAME}"',
+                "content-length": str(_APK_PATH.stat().st_size),
+            })
         return _apk_response()
     # 无缓存(仅首次部署冷启动):后台预热 + 提示稍后重试;预热完成后即可正常下载
     if _try_acquire_refresh_slot():

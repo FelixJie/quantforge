@@ -340,6 +340,60 @@ class BodyRatioFactor(Factor):
         return body / wick
 
 
+# ── A-share Alpha (reversal / low-vol / low-turnover) ────────────────────────
+# A股实证: 反转 > 动量, 低波/低换手有长期溢价 (与美股不同)。
+# 方向统一 "高分=好": 高分 = 超跌 / 低波 / 低换手。
+
+class ReversalFactor(Factor):
+    """短期反转: N日收益率取负 (A股反转效应强于动量)。高分=超跌。"""
+    category = "technical"
+
+    def __init__(self, window: int = 5):
+        self.window = window
+        self.name = f"reversal_{window}"
+        self.description = f"Reversal (-{window}d return)"
+
+    def compute(self, df: pd.DataFrame) -> pd.Series:
+        return -(df["close"] / df["close"].shift(self.window) - 1)
+
+
+class LowVolatilityFactor(Factor):
+    """低波动: N日日收益率标准差取负 (低波=高分, A股低波溢价)。"""
+    category = "technical"
+
+    def __init__(self, window: int = 20):
+        self.window = window
+        self.name = f"low_vol_{window}"
+        self.description = f"Low volatility (-{window}d ret std)"
+
+    def compute(self, df: pd.DataFrame) -> pd.Series:
+        ret = df["close"].pct_change()
+        return -ret.rolling(self.window).std()
+
+
+class LowTurnoverFactor(Factor):
+    """低换手: N日平均换手率取负 (低换手=高分, A股低换手溢价)。
+
+    换手率代理 = volume / 流通股本; 流通股本由 panel 注入 ``float_share`` 列
+    (= market_cap/close 当前快照, 假设短期股本不变)。无该列时返回全 NaN。
+    """
+    category = "technical"
+
+    def __init__(self, window: int = 20):
+        self.window = window
+        self.name = f"low_turnover_{window}"
+        self.description = f"Low turnover (-{window}d avg turnover)"
+
+    def compute(self, df: pd.DataFrame) -> pd.Series:
+        if "float_share" not in df.columns:
+            return pd.Series(float("nan"), index=df.index)
+        fs = df["float_share"].iloc[0]
+        if not fs or fs <= 0:
+            return pd.Series(float("nan"), index=df.index)
+        turnover = df["volume"] / fs  # 换手率代理 (volume / 流通股本)
+        return -turnover.rolling(self.window).mean()
+
+
 # ── Registry ──────────────────────────────────────────────────────────────────
 
 ALL_FACTORS: list[type[Factor]] = [
@@ -349,6 +403,7 @@ ALL_FACTORS: list[type[Factor]] = [
     VolumeRatioFactor, OBVFactor, TurnoverRateFactor,
     ZScoreFactor, DistanceFromMAFactor,
     HighLowRangeFactor, CloseToHighFactor, BodyRatioFactor,
+    ReversalFactor, LowVolatilityFactor, LowTurnoverFactor,
 ]
 
 
@@ -367,4 +422,8 @@ def get_default_factors() -> list[Factor]:
         DistanceFromMAFactor(5), DistanceFromMAFactor(20),
         HighLowRangeFactor(20),
         BodyRatioFactor(),
+        # A-share alpha: 反转 / 低波 / 低换手 (A股实证优于动量)
+        ReversalFactor(5), ReversalFactor(10), ReversalFactor(20),
+        LowVolatilityFactor(20), LowVolatilityFactor(60),
+        LowTurnoverFactor(20), LowTurnoverFactor(60),
     ]

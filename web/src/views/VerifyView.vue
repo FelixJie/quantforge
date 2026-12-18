@@ -588,11 +588,10 @@ const filterOutcome  = ref('')
 const searchQuery    = ref('')
 const verifyWindowHint = 20      // QF_VERIFY_WINDOW 默认值，仅用于空态文案提示
 
-// 荐股策略筛选：区分动能买点 / 普林格KST周期，判断哪种荐股更准
+// 荐股策略筛选：按 AI 荐股策略筛选验证样本（其余策略可点下方胜率卡片查看）
 const PICK_STRATEGIES = [
   { key: '',         label: '全部' },
   { key: 'momentum', label: '动能买点' },
-  { key: 'pring',    label: '普林格KST' },
 ]
 const filterPickStrategy = ref('')
 const PICK_STRAT_CN = { momentum: '动能买点', pring: '普林格KST周期' }
@@ -1332,8 +1331,9 @@ onUnmounted(() => { stopPoll() })
   .pred-tbl { min-width: 700px; }
   .verdict { flex-wrap: wrap; }
   .vd-hero { align-items: flex-start; text-align: left; }
-}
-@media (max-width: 600px) {
+  /* 风控指标 4 列 -> 2 列;KPI 提密度 */
+  .rk-grid { grid-template-columns: repeat(2, 1fr); }
+  .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
   .vfy-wrap { padding: 12px; }
 }
 </style>

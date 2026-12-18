@@ -51,8 +51,8 @@ router = APIRouter(prefix="/fenchuan", tags=["fenchuan"])
 
 # ── 抓取常量（与 fenchuan_blog/server.py 保持一致）─────────────────────────────
 _API_BASE = "https://api.leadshiptech.com/"
-_SIGN_SECRET = "AS28@~#*shFG486shfksdfSDF@#%dsdf"  # 来自前端 app.js 的签名盐
-_INTERVAL = 3600                                   # 缓存有效期，秒（与机构荐股一致：整点每小时）
+_SIGN_SECRET = os.environ.get("FC_SIGN_SECRET", "")
+_INTERVAL = 300                                   # 缓存有效期，秒（2026-09-11 起每 5 分钟抓一轮）
 _DEFAULT_QZ = "105371"
 _COMMENT_PER_PAGE = 10        # sx/index/comment 每页固定 10 条
 _COMMENT_MAX_PAGES = 60       # 单帖最多翻多少页评论（防止异常帖子无限翻）
@@ -226,6 +226,8 @@ def _login_worker() -> None:
 # ── 签名请求 ──────────────────────────────────────────────────────────────
 
 def _api_post(path: str, params: dict, token: str) -> dict:
+    if not _SIGN_SECRET:
+        raise RuntimeError("请配置环境变量 FC_SIGN_SECRET 后再使用纷传抓取")
     ts = int(time.time())
     data = dict(params)
     data["_"] = ts
@@ -630,6 +632,9 @@ async def crawl_once(reason: str = "manual") -> dict:
         if snap.get("status") == "ok":
             logger.info(f"fenchuan.crawl_once({reason}): posts={len(snap.get('posts', []))} "
                         f"qz={_get_qz()}")
+        elif snap.get("status") == "disabled":
+            # 模块下线（enabled=0）属预期状态，降级 debug 不刷告警（2026-11-25 暂时下线）
+            logger.debug(f"fenchuan.crawl_once({reason}): disabled（已下线）")
         else:
             logger.warning(f"fenchuan.crawl_once({reason}) 失败: {snap.get('error')}")
         return _status_of(snap)
@@ -661,19 +666,12 @@ async def _maybe_refresh() -> None:
     asyncio.create_task(crawl_once("auto"))
 
 
-def _seconds_until_next_hour() -> float:
-    """距下一个整点（hh:00:00）的秒数。"""
-    now = datetime.now()
-    nxt = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
-    return max((nxt - now).total_seconds(), 1.0)
-
-
 async def crawl_loop() -> None:
-    """后台循环：整点每小时抓一轮增量（与机构荐股 blog.crawl_loop 同节奏）。
+    """后台循环：每 5 分钟抓一轮增量。
 
     app 生命周期里启动。手动触发仍可用 ``POST /api/fenchuan/refresh``。
     """
-    logger.info("fenchuan.crawl_loop: 启动公众号(纷传)抓取（整点每小时）")
+    logger.info("fenchuan.crawl_loop: 启动公众号(纷传)抓取（每 5 分钟）")
     # 启动后稍等片刻再首抓，避免和其他 warmer 抢冷启动资源。
     await asyncio.sleep(20)
     while True:
@@ -685,7 +683,7 @@ async def crawl_loop() -> None:
             raise
         except Exception as exc:
             logger.warning(f"fenchuan.crawl_loop 轮次出错: {exc}")
-        await asyncio.sleep(_seconds_until_next_hour())
+        await asyncio.sleep(_INTERVAL)
 
 
 # ── Schemas ───────────────────────────────────────────────────────────────
@@ -711,6 +709,22 @@ def _categories_of(posts: list) -> list[dict]:
         counts[c] = counts.get(c, 0) + 1
     return [{"name": n, "count": c}
             for n, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
+def posts_by_window(window_start: str, window_end: str,
+                 limit: int = 100) -> list[dict]:
+    """时间窗内的公众号文章（按 time 字段过滤，新到旧）。供每日汇总调用。"""
+    snap = _load_cache()
+    posts = snap.get("posts", [])
+    try:
+        ws = datetime.fromisoformat(window_start.replace("Z", "")).timestamp()
+        we = datetime.fromisoformat(window_end.replace("Z", "")).timestamp()
+    except Exception:
+        return []
+    out = [p for p in posts
+           if (ts := _parse_post_time(p.get("time", ""))) is not None and ws <= ts <= we]
+    out.sort(key=lambda x: _parse_post_time(x.get("time", "")) or 0, reverse=True)
+    return out[:limit]
 
 
 @router.get("/posts")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,7 @@ def _iday_save(symbol: str, date: str, klt: int, bars: list):
 from quantforge.api.deps import get_backtest_engine
 from quantforge.core.constants import Exchange, Interval
 from quantforge.data.feed.efinance_feed import detect_exchange
+from quantforge.data.feed.em_mirror import EM_PUSH2_HOST
 
 router = APIRouter(prefix="/market", tags=["market"])
 
@@ -218,16 +220,23 @@ def _tencent_intraday(symbol: str, date: str | None, klt: int, multiday: bool = 
     else:
         tcode = f"sz{c}"
 
-    url = f"https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={tcode},{period},,320"
-    try:
-        req = urllib.request.Request(url, headers={
-            "User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/",
-        })
-        raw = urllib.request.urlopen(req, timeout=6).read().decode("utf-8", "ignore")
-        payload = json.loads(raw)
-        rows = payload.get("data", {}).get(tcode, {}).get(period, []) or []
-    except Exception as e:
-        logger.warning(f"tencent intraday fetch failed for {symbol}: {e}")
+    rows: list = []
+    err: Exception | None = None
+    for host, url in _tx_targets(f"/appstock/app/kline/mkline?param={tcode},{period},,320"):
+        try:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/",
+            })
+            raw = urllib.request.urlopen(req, timeout=6).read().decode("utf-8", "ignore")
+            payload = json.loads(raw)
+            rows = payload.get("data", {}).get(tcode, {}).get(period, []) or []
+            _tx_mark_ok(host)
+            break
+        except Exception as e:
+            err = e
+    if not rows:
+        if err is not None:
+            logger.warning(f"tencent intraday fetch failed for {symbol}: {err}")
         return []
 
     result = []
@@ -298,6 +307,38 @@ async def _fetch_intraday_bars(symbol: str, date: str | None, klt: int) -> list:
         except Exception as e:
             logger.warning(f"intraday fetch klt={try_klt} failed: {e}")
     return []
+
+
+def _bars_to_fenshi_points(bars: list) -> list:
+    """分钟K线 -> 分时 points。price=close；avg=累计(价x量)/累计量(腾讯分钟线无成交额字段，
+    以 close 近似成交价)；volume 为该K线周期增量(1分钟或5分钟)，直接可用。"""
+    pts = []
+    cum_pv = 0.0
+    cum_v = 0.0
+    for b in bars:
+        dt = str(b.get("datetime") or "")
+        tm = dt[11:16].replace(":", "") if len(dt) >= 16 else dt[-4:]
+        try:
+            price = float(b.get("close") or 0.0)
+            vol = float(b.get("volume") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if price <= 0 or not tm:
+            continue
+        cum_pv += price * vol
+        cum_v += vol
+        avg = round(cum_pv / cum_v, 3) if cum_v > 0 else price
+        pts.append({"time": tm, "price": price, "avg": avg, "volume": round(vol, 0)})
+    return pts
+
+
+async def _historical_minute(code: str, date: str) -> dict:
+    """历史某日分时：腾讯 m1(1分钟,仅最近~2天) 优先，降级 m5(5分钟,最近~7天)，更早无源可取。"""
+    for klt, src in ((1, "tencent_m1"), (5, "tencent_m5")):
+        bars = await _fetch_intraday_bars(code, date, klt)
+        if bars:
+            return {"pre_close": None, "date": date, "points": _bars_to_fenshi_points(bars), "source": src}
+    return {"pre_close": None, "date": date, "points": [], "source": None}
 
 
 class PrefetchRequest(BaseModel):
@@ -479,6 +520,52 @@ async def datasource_status():
 
 # ── 腾讯单股行情 + K线（gtimg，绕开被劫持的东财）────────────────────────────
 
+# ── 腾讯行情域名池：三通道 + sticky 记忆 ────────────────────────────────────
+# 边缘节点池会整池单独 501 且随时间翻转：2026-09-14 裸域全 501、web. 正常；
+# 2026-11-25 反转为 web. 全 501、裸域正常，故障持续 ~16h、全天 5.8 万次空试。
+# proxy.finance.qq.com 是第三条独立通道（路径多一层 /ifzqgtimg 前缀），
+# fqkline/usfqkline/mkline/minute 四种接口形态实测均通。
+# sticky 记住最近成功域名 10min：故障期不再每根 K 线都从头白试死域名。
+_TX_HOSTS = ("web.ifzq.gtimg.cn", "ifzq.gtimg.cn", "proxy.finance.qq.com")
+_TX_STICKY_TTL = 600.0
+_tx_sticky: dict = {"host": None, "ts": 0.0}
+
+_TX_CODE_A_RE = re.compile(r"(?:SH|SZ|BJ)?\d{6}")
+_TX_CODE_EXT_RE = re.compile(r"(?:HK|US)[0-9A-Z]{1,10}")
+
+
+def _sanitize_code(code: str) -> str | None:
+    """清洗股票代码：剔除非 ASCII 概念名、'-补'类脏后缀；非法返回 None。
+
+    自选表 code 字段曾灌入概念名('光热发电')与脏后缀('002446-补')，
+    直接拼 URL 会 ascii 编码炸掉并白打一次新浪，统一挡在入口。
+    """
+    c = re.sub(r"[^0-9A-Za-z]", "", str(code)).upper()
+    if not c:
+        return None
+    if _TX_CODE_EXT_RE.fullmatch(c) or _TX_CODE_A_RE.fullmatch(c):
+        return c
+    return None
+
+
+def _tx_targets(api_path: str) -> list[tuple[str, str]]:
+    """按 sticky 记忆排序的 (host, url) 待试列表。api_path 形如 /appstock/app/..."""
+    hosts = list(_TX_HOSTS)
+    h0, ts = _tx_sticky["host"], _tx_sticky["ts"]
+    if h0 in hosts and time.time() - ts < _TX_STICKY_TTL:
+        hosts.remove(h0)
+        hosts.insert(0, h0)
+    return [
+        (h, f"https://{h}{('/ifzqgtimg' if h == 'proxy.finance.qq.com' else '')}{api_path}")
+        for h in hosts
+    ]
+
+
+def _tx_mark_ok(host: str) -> None:
+    _tx_sticky["host"] = host
+    _tx_sticky["ts"] = time.time()
+
+
 def _qq_prefixed(code: str) -> str:
     c = code.strip()
     # 港/美市场码(hkHSI/usDJI)直接透传：前缀小写、后段保留原大小写
@@ -498,43 +585,56 @@ def _qq_prefixed(code: str) -> str:
 def _tencent_kline(code: str, period: str = "day", count: int = 320) -> list[dict]:
     """腾讯前复权 K 线。period ∈ {day, week, month}。
 
-    注意：用 `ifzq.gtimg.cn`（**不带 web. 前缀**）——`web.ifzq.gtimg.cn` 子域名
-    已对该接口返回 501 Not Implemented，裸 `ifzq.gtimg.cn` 同接口正常。
-    上游异常时回退新浪日 K（_sina_kline）。
+    三域名依次尝试（web.ifzq → 裸 ifzq → proxy.finance.qq.com），sticky 记住
+    最近成功域名 10min 优先试——腾讯边缘节点会整池单独 501 且会翻转
+    （2026-09-14 裸域全 501；2026-11-25 反转 web. 全 501，持续 ~16h）。
+    proxy 域名多一层 /ifzqgtimg 前缀，四种接口形态实测通。
+    上游异常时回退：A股走新浪日 K（_sina_kline），美股日K走
+    global_stock.us_kline_sina（全量历史取尾部，不复权）。
     """
+    clean = _sanitize_code(code)
+    if not clean:
+        logger.debug(f"_tencent_kline skip invalid code: {code!r}")
+        return []
+    code = clean
     sym = _qq_prefixed(code)
     period = period if period in ("day", "week", "month") else "day"
     # 美股/美指历史 K 要走 usfqkline，fqkline 对 us 码只回最新一根
     api = "usfqkline" if sym.startswith("us") else "fqkline"
-    url = (
-        f"https://ifzq.gtimg.cn/appstock/app/{api}/get"
-        f"?param={sym},{period},,,{int(count)},qfq"
-    )
-    try:
-        req = _urlreq.Request(url, headers={"User-Agent": _SINA_UA, "Referer": "https://gu.qq.com/"})
-        raw = _urlreq.urlopen(req, timeout=12).read().decode("utf-8", "replace")
-        node = (json.loads(raw).get("data") or {}).get(sym) or {}
-        rows = node.get(f"qfq{period}") or node.get(period) or []
-        out = []
-        for r in rows:
-            # 腾讯顺序: [日期, 开, 收, 高, 低, 成交量(手)]
-            if len(r) < 6:
-                continue
-            try:
-                out.append({
-                    "datetime": r[0],
-                    "open": float(r[1]), "close": float(r[2]),
-                    "high": float(r[3]), "low": float(r[4]),
-                    "volume": float(r[5]),
-                })
-            except (TypeError, ValueError):
-                continue
-        if out:
-            return out
-    except Exception as e:
-        logger.debug(f"_tencent_kline {code} failed, fallback to sina: {e}")
-    if sym.startswith(("hk", "us")):
-        return []   # 新浪 CN_MarketData 只有 A 股，港美码兜底无意义
+    path = f"/appstock/app/{api}/get?param={sym},{period},,,{int(count)},qfq"
+    for host, url in _tx_targets(path):
+        try:
+            req = _urlreq.Request(url, headers={"User-Agent": _SINA_UA, "Referer": "https://gu.qq.com/"})
+            raw = _urlreq.urlopen(req, timeout=12).read().decode("utf-8", "replace")
+            node = (json.loads(raw).get("data") or {}).get(sym) or {}
+            rows = node.get(f"qfq{period}") or node.get(period) or []
+            out = []
+            for r in rows:
+                # 腾讯顺序: [日期, 开, 收, 高, 低, 成交量(手)]
+                if len(r) < 6:
+                    continue
+                try:
+                    out.append({
+                        "datetime": r[0],
+                        "open": float(r[1]), "close": float(r[2]),
+                        "high": float(r[3]), "low": float(r[4]),
+                        "volume": float(r[5]),
+                    })
+                except (TypeError, ValueError):
+                    continue
+            if out:
+                _tx_mark_ok(host)
+                return out
+        except Exception as e:
+            logger.debug(f"_tencent_kline {code} via {host} failed, try next host: {e}")
+    if sym.startswith("us"):
+        # 美股日K兜底走新浪(周/月K新浪无,维持空);不复权,见 us_kline_sina docstring
+        if period == "day":
+            from quantforge.data.feed import global_stock
+            return global_stock.us_kline_sina(sym[2:], count)
+        return []
+    if sym.startswith("hk"):
+        return []   # 新浪 CN_MarketData 只有 A 股，港股K线大陆无第二源(2026-08-26 实测)
     return _sina_kline(code, period, count)
 
 
@@ -544,6 +644,11 @@ _SINA_KLINE_SCALE = {"day": 240, "week": 1680, "month": 7200}
 
 def _sina_kline(code: str, period: str = "day", count: int = 320) -> list[dict]:
     """新浪 K 线兜底。返回字段同 _tencent_kline。"""
+    clean = _sanitize_code(code)
+    if not clean:
+        logger.debug(f"_sina_kline skip invalid code: {code!r}")
+        return []
+    code = clean
     sym = _qq_prefixed(code)
     scale = _SINA_KLINE_SCALE.get(period, 240)
     url = (
@@ -826,14 +931,26 @@ def _em_secid(code: str) -> str:
 def _tencent_minute(code: str) -> dict:
     """腾讯当日分时：返回 {pre_close, date, points:[{time, price, avg, volume}]}。
 
-    接口: web.ifzq.gtimg.cn/appstock/app/minute/query?code=sh600519
+    接口: ifzq.gtimg.cn/appstock/app/minute/query?code=sh600519（三域名轮试，见 _tx_targets）
     每条形如 "0930 12.34 100 74124000.00"(时间 价 量 累计成交额)。
     注意第 4 段是当日累计成交额(元)而非均价，均价需用 累计额/累计量 自算。
     """
-    sym = _qq_prefixed(code)
-    url = f"https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={sym}"
-    req = _urlreq.Request(url, headers={"User-Agent": _SINA_UA, "Referer": "https://gu.qq.com/"})
-    raw = _urlreq.urlopen(req, timeout=12).read().decode("utf-8", "replace")
+    clean = _sanitize_code(code)
+    if not clean:
+        raise ValueError(f"invalid code: {code!r}")
+    sym = _qq_prefixed(clean)
+    raw = None
+    last_exc: Exception | None = None
+    for host, url in _tx_targets(f"/appstock/app/minute/query?code={sym}"):
+        try:
+            req = _urlreq.Request(url, headers={"User-Agent": _SINA_UA, "Referer": "https://gu.qq.com/"})
+            raw = _urlreq.urlopen(req, timeout=12).read().decode("utf-8", "replace")
+            _tx_mark_ok(host)
+            break
+        except Exception as e:
+            last_exc = e
+    if raw is None:
+        raise last_exc or RuntimeError("tencent minute: no host")
     node = (json.loads(raw).get("data") or {}).get(sym) or {}
     md = node.get("data") or {}
     qt = (node.get("qt") or {}).get(sym) or []
@@ -843,8 +960,6 @@ def _tencent_minute(code: str) -> dict:
     except (TypeError, ValueError):
         pre_close = None
 
-    cum_amt = 0.0      # 累计成交额(元)
-    cum_vol = 0.0      # 累计成交量(手)
     points = []
     for line in (md.get("data") or []):
         parts = str(line).split()
@@ -853,16 +968,15 @@ def _tencent_minute(code: str) -> dict:
         try:
             tm = parts[0]
             price = float(parts[1])
-            vol = float(parts[2]) if len(parts) > 2 and parts[2] not in ("", None) else 0.0
-            # 第 3 段是单笔量(手)，第 4 段是单笔成交额(元)，均非均价。
+            # 第 3 段是当日累计量(手)，第 4 段是当日累计成交额(元)，均非单分钟增量。
+            vol_cum = float(parts[2]) if len(parts) > 2 and parts[2] not in ("", None) else 0.0
+            amt_cum = float(parts[3]) if len(parts) > 3 and parts[3] not in ("", None) else None
             # 当日均价 = 累计额 / (累计量 * 100)，1 手 = 100 股。
-            cum_vol += vol
-            if len(parts) > 3 and parts[3] not in ("", None):
-                cum_amt += float(parts[3])
-            else:
-                cum_amt += price * vol * 100.0
-            avg = round(cum_amt / (cum_vol * 100.0), 3) if cum_vol else price
-            points.append({"time": tm, "price": price, "avg": avg, "volume": vol})
+            if amt_cum is None:
+                amt_cum = price * vol_cum * 100.0
+            avg = round(amt_cum / (vol_cum * 100.0), 3) if vol_cum else price
+            # 先存累计量，交由 _normalize_vol_to_incremental 统一差分为增量。
+            points.append({"time": tm, "price": price, "avg": avg, "volume": vol_cum})
         except (TypeError, ValueError):
             continue
     return {"pre_close": pre_close, "date": md.get("date"), "points": points}
@@ -871,12 +985,12 @@ def _tencent_minute(code: str) -> dict:
 def _eastmoney_minute(code: str) -> dict:
     """东财当日分时(trends2)：数据最干净，均价已合并。
 
-    接口: push2.eastmoney.com/api/qt/stock/trends2/get?secid=1.600519
+    接口: {EM_PUSH2_HOST}/api/qt/stock/trends2/get?secid=1.600519
     每条形如 "2026-06-05 09:30,1278.00,580,1278.000"(时间,价,量,均价)。
     """
     secid = _em_secid(code)
     url = (
-        f"https://push2.eastmoney.com/api/qt/stock/trends2/get"
+        f"https://{EM_PUSH2_HOST}/api/qt/stock/trends2/get"
         f"?secid={secid}&fields1=f1,f8&fields2=f51,f53,f56,f58&ndays=1&iscr=0"
     )
     req = _urlreq.Request(url, headers={"User-Agent": _SINA_UA, "Referer": "https://quote.eastmoney.com/"})
@@ -927,12 +1041,30 @@ def _sina_minute(code: str) -> dict:
         try:
             tm = str(it.get("m", "")).replace(":", "")[:4]
             price = float(it["p"])
-            vol = float(it.get("v") or 0.0)
+            vol = float(it.get("v") or 0.0) / 100.0  # 新浪单位为股，转手(1手=100股)
             avg = float(it.get("avg_p") or price)
             points.append({"time": tm, "price": price, "avg": avg, "volume": vol})
         except (TypeError, ValueError, KeyError):
             continue
     return {"pre_close": None, "date": None, "points": points}
+
+
+def _normalize_vol_to_incremental(points):
+    """将分时 volume 归一化为「每分钟增量」(手)。
+
+    各源口径不一：腾讯/东财给当日累计量(单调非递减)，新浪给单分钟增量(有回退)。
+    据此判定：非递减序列视为累计并差分，否则原样保留；盘后重复快照差分为 0。
+    """
+    vols = [p.get("volume") or 0 for p in points]
+    if len(vols) < 2:
+        return points
+    if all(vols[i] >= vols[i - 1] for i in range(1, len(vols))):
+        prev = 0.0
+        for i, p in enumerate(points):
+            cur = vols[i]
+            p["volume"] = round(max(0.0, cur - prev), 0)
+            prev = cur
+    return points
 
 
 def _minute_with_fallback(code: str) -> dict:
@@ -947,6 +1079,7 @@ def _minute_with_fallback(code: str) -> dict:
         try:
             data = fn(code)
             if data.get("points"):
+                _normalize_vol_to_incremental(data["points"])
                 return {**data, "source": name}
         except Exception as exc:  # 单源失败不影响后续兜底
             last_err = f"{name}: {exc}"
@@ -955,9 +1088,14 @@ def _minute_with_fallback(code: str) -> dict:
 
 
 @router.get("/minute/{code}")
-async def get_minute(code: str):
-    """单股当日分时(腾讯→东财→新浪三级回退)。"""
-    data = await asyncio.to_thread(_minute_with_fallback, code)
+async def get_minute(code: str, date: str | None = None):
+    """单股分时：无 date/当日 → 当日分时(腾讯→东财→新浪三级回退,含均价)；
+    历史 date → 腾讯分钟K线转换(m1优先近~2天, m5降级近~7天,均价为估算)。"""
+    today = datetime.now().strftime("%Y-%m-%d")
+    if date and date != today:
+        data = await _historical_minute(code, date)
+    else:
+        data = await asyncio.to_thread(_minute_with_fallback, code)
     return {"code": code, **data, "count": len(data.get("points", []))}
 
 
@@ -1013,7 +1151,8 @@ def _ff_num(v):
 
 
 def _fund_flow_push2(codes: list[str]) -> dict[str, dict]:
-    """东财 push2 ulist 批量(单请求 ≤60 只)。服务器(无代理劫持)可用；本机常被 RST。
+    """东财 push2 ulist 批量(单请求 ≤60 只)。域名经 em_mirror 统一管理(线上由
+    /etc/hosts 钉扎+守卫保活，见 em_mirror.py)；本机也常被 RST。
 
     push2 返回 6 位 code，统一映射回调用方传入的原始 code 形式(可能带 SH/SZ 前缀)。
     """
@@ -1023,7 +1162,7 @@ def _fund_flow_push2(codes: list[str]) -> dict[str, dict]:
     for i in range(0, len(secids), 60):
         chunk = secids[i:i + 60]
         url = (
-            "https://push2.eastmoney.com/api/qt/ulist.np/get"
+            f"https://{EM_PUSH2_HOST}/api/qt/ulist.np/get"
             f"?fltt=2&secids={','.join(chunk)}&fields={_FF_FIELDS}"
         )
         try:
@@ -1438,17 +1577,20 @@ async def get_market_turnover():
 
 # ── 涨停池 / 连板梯队 / 炸板率(akshare 涨停池，走代理可用)────────────────────
 
-def _fetch_limit_pool() -> dict:
+def _fetch_limit_pool(date: str | None = None, full: bool = False) -> dict:
     """连板梯队 + 炸板率。akshare 涨停池/炸板池(本环境可用)。
 
     - 涨停池: 按"连板数"分梯队(1板/2板/3板...)，统计每档家数+龙头股。
     - 炸板池: 曾涨停后开板的家数，用于算封板率=涨停/(涨停+炸板)。
+    - date 可传历史日期(YYYYMMDD/YYYY-MM-DD, 连板聚焦回填用); full=True 保留
+      全部个股+富字段(封板资金/涨停时间/流通市值等)并附炸板明细与跌停家数,
+      供连板聚焦归档。默认路径行为与历史版本一致(每档截断 12 只)。
     休市/盘前可能无数据，返回空结构由上层兜底缓存。
     """
     import datetime as _dt
     import akshare as ak
 
-    d = _dt.date.today().strftime("%Y%m%d")
+    d = (date or _dt.date.today().strftime("%Y%m%d")).replace("-", "")
     out: dict = {"date": d, "ladders": [], "zt_count": 0, "zb_count": 0,
                  "seal_rate": None, "top": []}
     try:
@@ -1468,22 +1610,72 @@ def _fetch_limit_pool() -> dict:
         except Exception:
             return [default] * len(df)
 
+    def _fnum(v):
+        try:
+            f = float(v)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return f if f == f else None   # NaN
+
+    def _inum(v):
+        try:
+            return int(float(v))
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def _tstr(v):
+        """封板时间等: NaN→''，纯数字串补零成 HHMMSS，其余原样。"""
+        if v is None:
+            return ""
+        if isinstance(v, float) and v != v:
+            return ""
+        s = str(v).strip()
+        if s.lower() in ("", "nan", "nat", "none"):
+            return ""
+        if s.replace(".", "", 1).isdigit():
+            return str(int(float(s))).zfill(6)
+        return s
+
     codes  = _col(zt, 1)
     names  = _col(zt, 2)
     pcts   = _col(zt, 3)
     lianban = _col(zt, 14)
     industry = _col(zt, 15)
+    if full:
+        price_c  = _col(zt, 4)
+        amount_c = _col(zt, 5)
+        fmv_c    = _col(zt, 6)
+        turn_c   = _col(zt, 8)
+        fund_c   = _col(zt, 9)
+        sf_c     = _col(zt, 10)
+        sl_c     = _col(zt, 11)
+        zbt_c    = _col(zt, 12)
+        zts_c    = _col(zt, 13)
 
     rows = []
     for i in range(len(zt)):
         try:
-            rows.append({
+            lb = _inum(lianban.iloc[i])
+            r = {
                 "code": str(codes.iloc[i]).zfill(6),
                 "name": str(names.iloc[i]),
                 "change_pct": float(pcts.iloc[i]),
-                "lianban": int(lianban.iloc[i]) if lianban.iloc[i] == lianban.iloc[i] else 1,
-                "industry": str(industry.iloc[i]) if industry.iloc[i] == industry.iloc[i] else "",
-            })
+                "lianban": lb if lb is not None else 1,
+                "industry": _tstr(industry.iloc[i]),
+            }
+            if full:
+                r.update({
+                    "price": _fnum(price_c.iloc[i]),
+                    "amount": _fnum(amount_c.iloc[i]),
+                    "float_mv": _fnum(fmv_c.iloc[i]),
+                    "turnover": _fnum(turn_c.iloc[i]),
+                    "fund": _fnum(fund_c.iloc[i]),
+                    "seal_first": _tstr(sf_c.iloc[i]),
+                    "seal_last": _tstr(sl_c.iloc[i]),
+                    "zhaban_times": _inum(zbt_c.iloc[i]) or 0,
+                    "zt_stat": _tstr(zts_c.iloc[i]),
+                })
+            rows.append(r)
         except (ValueError, TypeError, IndexError):
             continue
 
@@ -1493,26 +1685,57 @@ def _fetch_limit_pool() -> dict:
     for r in rows:
         by_lb[r["lianban"]].append(r)
     ladders = []
+    cap = None if full else 12
     for lb in sorted(by_lb.keys(), reverse=True):
-        members = sorted(by_lb[lb], key=lambda x: x["change_pct"], reverse=True)
+        if full:
+            members = sorted(by_lb[lb], key=lambda x: (x.get("fund") or 0, x.get("amount") or 0), reverse=True)
+        else:
+            members = sorted(by_lb[lb], key=lambda x: x["change_pct"], reverse=True)
         ladders.append({
             "lianban": lb,
             "count": len(members),
-            "stocks": members[:12],   # 每档最多展示 12 只
+            "stocks": members if cap is None else members[:cap],   # 每档默认最多展示 12 只
         })
 
     out["zt_count"] = len(rows)
     out["ladders"] = ladders
+    if full:
+        out["rows"] = rows   # 扁平全量, 连板聚焦归档直接用
     # 最高连板梯队 = 市场情绪高度
     out["top_height"] = max(by_lb.keys()) if by_lb else 0
 
     # 炸板池
+    zb = None
     try:
         zb = ak.stock_zt_pool_zbgc_em(date=d)
         out["zb_count"] = int(len(zb)) if zb is not None else 0
     except Exception as e:
         logger.debug(f"炸板池获取失败: {e}")
         out["zb_count"] = 0
+    if full:
+        zrows = []
+        if zb is not None and not getattr(zb, "empty", True):
+            zc, zn, zp, zi = _col(zb, 1), _col(zb, 2), _col(zb, 3), _col(zb, 15)
+            for i in range(len(zb)):
+                try:
+                    zrows.append({
+                        "code": str(zc.iloc[i]).zfill(6),
+                        "name": str(zn.iloc[i]),
+                        "change_pct": _fnum(zp.iloc[i]),
+                        "industry": _tstr(zi.iloc[i]),
+                    })
+                except (ValueError, TypeError, IndexError):
+                    continue
+        out["zhaban_rows"] = zrows
+
+    # 跌停家数(仅 full 取; akshare 跌停池有 30 天硬限制, 超限→None 不写 0)
+    if full:
+        try:
+            dt = ak.stock_zt_pool_dtgc_em(date=d)
+            out["dt_count"] = int(len(dt)) if dt is not None else None
+        except Exception as e:
+            logger.debug(f"跌停池获取失败(历史>30天必失败): {e}")
+            out["dt_count"] = None
 
     denom = out["zt_count"] + out["zb_count"]
     out["seal_rate"] = round(out["zt_count"] / denom * 100, 1) if denom else None

@@ -166,17 +166,6 @@ _BUILTIN_STRATEGIES: dict[str, dict] = {
         "risk": "中",
         "params_desc": {"warmup": "评分预热K线数（默认60）", "use_levels": "是否启用ATR止盈止损（默认开）"},
     },
-    "ai_pring_pick": {
-        "id": "S015",
-        "path": "strategies.examples.ai_pick_strategies.PringPickStrategy",
-        "display_name": "普林格KST（AI推荐）",
-        "category": "ai_pick",
-        "tags": ["AI推荐", "普林格", "KST", "周期金叉"],
-        "logic": "普林格KST低位金叉+长周期向上+站上MA50买入，高位死叉离场",
-        "suitable": "回测「AI推荐·普林格KST周期」在个股上的历史表现",
-        "risk": "中",
-        "params_desc": {"warmup": "KST预热K线数（默认80）", "use_levels": "是否启用止盈止损（默认开）"},
-    },
 }
 
 _CATEGORY_META = {

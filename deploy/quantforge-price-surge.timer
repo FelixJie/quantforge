@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily price-surge archive at 22:00
+
+[Timer]
+# 每晚 22:00 固定归档当日涨价分析（含周末/节假日；非交易日也有线索沉淀，归档无害）
+OnCalendar=*-*-* 22:00:00
+Persistent=false
+AccuracySec=10s
+Unit=quantforge-price-surge.service
+
+[Install]
+WantedBy=timers.target

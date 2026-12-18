@@ -78,8 +78,10 @@ class MomentumConfig:
     overheat_z: float = 2.5       # 维度1：自身历史 z 超过此值视为过热、向中性回拉
 
     # score → state thresholds
-    buy_threshold: float = 62.0
-    sell_threshold: float = 38.0
+    # buy 62→57 / sell 38→45：原阈值买点过严(专挑动能冲高票,A股短期均值回归致胜率仅~11%);
+    # 降买点阈值减少追高、升卖点阈值让退出更早,配合结算层止损兜底(见 tracker._settle_momentum_core)。
+    buy_threshold: float = 57.0
+    sell_threshold: float = 45.0
     reduce_threshold: float = 50.0
     rsi_overheat: float = 78.0   # block fresh buy when RSI too hot
 

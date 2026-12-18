@@ -15,12 +15,15 @@ import datetime as _dt
 import hashlib
 import json
 import re
+import time
 from pathlib import Path
 
 import requests
 from fastapi import APIRouter, Query
 from loguru import logger
 from pydantic import BaseModel
+
+from quantforge.data.feed.akshare_compat import resolve_ak_fn
 
 router = APIRouter(prefix="/news", tags=["news"])
 
@@ -47,6 +50,12 @@ except ImportError:
     logger.warning("akshare未安装，将使用备用数据源")
 
 _CACHE_DIR = Path("data/cache/news")
+
+# 负缓存:akshare/外部源超时或失败后,60s 内直接降级返回(陈旧优先,否则空),
+# 不再反复撞死源——避免每次请求都等满超时,也避免泄漏线程占满 run_external 的有界池。
+# 进程内、per-key:key=各端点缓存键,value=过期时间戳。
+_NEG_CACHE: dict[str, float] = {}
+_NEG_TTL = 60.0
 
 # ── Sentiment keywords ─────────────────────────────────────────────────────────
 _POSITIVE_KW = [
@@ -204,7 +213,10 @@ def _fetch_akshare_cls_telegraph(page_size: int = 40) -> list[dict]:
     if not _AKSHARE_AVAILABLE:
         return []
     try:
-        df = ak.stock_info_global_cls()
+        fn = resolve_ak_fn("stock_info_global_cls")   # 1.20.41 更名 stock_news_global_cls
+        if fn is None:
+            return []
+        df = fn()
         if df is None or df.empty:
             return []
         
@@ -240,17 +252,21 @@ def _fetch_akshare_global_news(page_size: int = 40) -> list[dict]:
     if not _AKSHARE_AVAILABLE:
         return []
     try:
-        df = ak.stock_info_global_em()
+        fn = resolve_ak_fn("stock_info_global_em")    # 1.20.41 更名 stock_news_global_em
+        if fn is None:
+            return []
+        df = fn()
         if df is None or df.empty:
             return []
         
         result = []
         for _, row in df.head(page_size).iterrows():
             title = str(row.get("标题", ""))
-            content = _clean_content(str(row.get("内容", "")))
+            # 新旧接口都无"内容"列, 实际列=摘要(旧代码此处恒空, 用摘要兜底)
+            content = _clean_content(str(row.get("内容") or row.get("摘要") or ""))
             pub_time = str(row.get("发布时间", ""))
             date_str, time_str = _parse_time(pub_time)
-            
+
             result.append({
                 "id": f"global_news_{_}",
                 "title": title,
@@ -283,6 +299,88 @@ def _cls_sign(params: dict) -> str:
     raw = "&".join(f"{k}={params[k]}" for k in sorted(params))
     sha1 = hashlib.sha1(raw.encode("utf-8")).hexdigest()
     return hashlib.md5(sha1.encode("utf-8")).hexdigest()
+
+
+# ── 电报个股本地抽取 ────────────────────────────────────────────────────────────
+# 官方 stock_list 大多为空；用本地 stock_meta 全市场名单对标题+正文做名称/代码匹配，
+# 让个股 chip 在大多数电报上都可用（chip 可点击跳个股详情页）。
+_STOCK_MAP_TTL = 3600.0
+_stock_map: dict[str, str] = {}          # name -> 6位code
+_stock_map_ts = 0.0
+_stock_name_re: list[re.Pattern | None] = [None]
+
+
+def _stock_name_map() -> dict[str, str]:
+    """name→code 全市场映射，进程内缓存 1h；DB 不可用时返回旧缓存或空。"""
+    global _stock_map, _stock_map_ts
+    now = time.time()
+    if _stock_map and now - _stock_map_ts < _STOCK_MAP_TTL:
+        return _stock_map
+    try:
+        from quantforge.data.storage import db_cache
+        raw = db_cache.get_all_names()
+    except Exception as e:
+        logger.debug(f"股票名单加载失败，个股抽取跳过: {e}")
+        return _stock_map
+    m: dict[str, str] = {}
+    for code, name in raw.items():
+        # 部分源名称带空格(如 "五 粮 液")，统一去除内部空白
+        name = re.sub(r"\s+", "", (name or ""))
+        if len(name) >= 2 and "退" not in name:
+            m.setdefault(name, str(code).zfill(6))
+    if m:
+        _stock_map = m
+        _stock_map_ts = now
+        _stock_name_re[0] = None   # 名单变了，强制重编译
+    return _stock_map
+
+
+def _extract_stock_mentions(text: str, cap: int = 6) -> list[dict]:
+    """从文本中抽取 A 股名称/6位代码提及。"""
+    m = _stock_name_map()
+    if not m or not text:
+        return []
+    if _stock_name_re[0] is None:
+        names = sorted(m, key=len, reverse=True)
+        _stock_name_re[0] = re.compile("|".join(re.escape(n) for n in names))
+    found: list[dict] = []
+    seen: set[str] = set()
+    for mt in _stock_name_re[0].finditer(text):
+        nm = mt.group(0)
+        code = m.get(nm, "")
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        found.append({"code": code, "name": nm})
+        if len(found) >= cap:
+            break
+    # 6 位代码直接提及(如 "300308")
+    # 6 位代码直接提及(如 "300308")；仅当映射表里有该代码才产出 chip，不会误报
+    for cd in set(re.findall(r"(?<!\d)\d{6}(?!\d)", text)):
+        cd = cd.zfill(6)
+        if cd in seen:
+            continue
+        nm = next((n for n, c in m.items() if c == cd), "")
+        if nm:
+            seen.add(cd)
+            found.append({"code": cd, "name": nm})
+            if len(found) >= cap + 2:
+                break
+    return found
+
+
+def _augment_stocks(stocks: list[dict], text: str, cap: int = 6) -> list[dict]:
+    """合并官方 stock_list 与本地抽取结果（按 code 去重，截断上限）。"""
+    out = list(stocks or [])
+    have = {str(s.get("code")) for s in out if s.get("code")}
+    for s in _extract_stock_mentions(text, cap=cap):
+        if s["code"] in have:
+            continue
+        out.append(s)
+        have.add(s["code"])
+        if len(out) >= cap:
+            break
+    return out[:cap]
 
 
 def _fetch_cls_telegraph(category: str = "", count: int = 40,
@@ -319,6 +417,7 @@ def _fetch_cls_telegraph(category: str = "", count: int = 40,
             code = re.sub(r"^(sh|sz|bj)", "", sid)
             if code:
                 stocks.append({"code": code, "name": s.get("name", "")})
+        stocks = _augment_stocks(stocks, f"{title} {content}")
         subjects = [s.get("subject_name", "") for s in (it.get("subjects") or [])
                     if s.get("subject_name")]
         result.append({
@@ -393,6 +492,7 @@ def _search_cls_telegraph(keyword: str, page: int = 0, rn: int = 30) -> list[dic
             name = s.get("name") or s.get("secu_name") or ""
             if code or name:
                 stocks.append({"code": code, "name": name})
+        stocks = _augment_stocks(stocks, f"{title} {content}")
         subjects = [s.get("subject_name", "") for s in (it.get("subjects") or [])
                     if isinstance(s, dict) and s.get("subject_name")]
         result.append({
@@ -743,6 +843,21 @@ async def _ai_sentiment_view(items: list[dict], sent: dict) -> str | None:
 # Endpoints
 # ══════════════════════════════════════════════════════════════════════════════
 
+async def _fetch_or_empty(fn, *args, timeout: float = 8.0):
+    """akshare 等无超时外部源:走独立有界池 + 硬超时,挂死时降级为空(触发 stale 回退)。
+
+    akshare 的 ``ak.*`` 调用不暴露超时,本环境东财源被代理劫持时会挂十数秒→空回复。
+    用 run_external(独立 8-worker 池)隔离,避免占满用户请求所在的默认池;硬超时让
+    端点及时返回陈旧缓存/空,不再 15s 空回复。
+    """
+    from quantforge.data.feed.executor import run_external
+    try:
+        return await run_external(fn, *args, timeout=timeout)
+    except asyncio.TimeoutError:
+        logger.warning(f"news fetch timeout after {timeout}s: {getattr(fn, '__name__', fn)}")
+        return []
+
+
 @router.get("/flash")
 async def get_flash_news(count: int = Query(40, le=60)):
     """新浪+同花顺双源快讯，3分钟缓存。"""
@@ -750,8 +865,15 @@ async def get_flash_news(count: int = Query(40, le=60)):
     cached = _load_cache(ck, ttl_minutes=3)
     if cached:
         return cached
+    # 负缓存:近 60s 源超时/失败过,不再撞,直接降级(陈旧优先,否则空)
+    if _NEG_CACHE.get(ck, 0.0) > time.time():
+        stale = _load_stale(ck)
+        if stale:
+            return stale
+        return {"items": [], "total": 0, "sentiment": _build_sentiment([]),
+                "updated_at": _dt.datetime.now().isoformat(timespec="seconds")}
 
-    items = await asyncio.to_thread(_fetch_flash, count)
+    items = await _fetch_or_empty(_fetch_flash, count)
 
     result = {
         "items": items,
@@ -763,6 +885,7 @@ async def get_flash_news(count: int = Query(40, le=60)):
     if items:
         _save_cache(ck, result)
     else:
+        _NEG_CACHE[ck] = time.time() + _NEG_TTL  # 60s 内别再撞死源
         stale = _load_stale(ck)
         if stale:
             return stale
@@ -856,6 +979,7 @@ async def summarize_cls_telegraph(count: int = Query(50, le=60)):
     from collections import Counter
     theme_ct: Counter = Counter()
     stock_ct: Counter = Counter()
+    stock_code: dict[str, str] = {}
     for it in items:
         for t in (it.get("subjects") or []):
             if t:
@@ -864,8 +988,11 @@ async def summarize_cls_telegraph(count: int = Query(50, le=60)):
             nm = s.get("name") or s.get("code")
             if nm:
                 stock_ct[nm] += 1
+                if s.get("code"):
+                    stock_code.setdefault(nm, str(s["code"]))
     themes = [{"name": n, "count": c} for n, c in theme_ct.most_common(8)]
-    hot_stocks = [{"name": n, "count": c} for n, c in stock_ct.most_common(8) if c > 1]
+    hot_stocks = [{"name": n, "count": c, "code": stock_code.get(n, "")}
+                  for n, c in stock_ct.most_common(8) if c > 1]
 
     ai_summary = None
     try:
@@ -966,6 +1093,14 @@ async def get_stock_news(
     cached = _load_cache(ck, ttl_minutes=10)
     if cached:
         return cached
+    # 负缓存:近 60s 源超时/失败过,不再撞,直接降级(陈旧优先,否则空)
+    if _NEG_CACHE.get(ck, 0.0) > time.time():
+        stale = _load_stale(ck)
+        if stale:
+            return stale
+        return {"symbol": symbol, "items": [], "total": 0,
+                "sentiment": _build_sentiment([]),
+                "updated_at": _dt.datetime.now().isoformat(timespec="seconds")}
 
     if ann_only:
         raw = await asyncio.to_thread(_fetch_announcements, symbol, count)
@@ -973,7 +1108,7 @@ async def get_stock_news(
         items.sort(key=lambda x: (x.get("date", ""), x.get("time", "")), reverse=True)
         items = items[:count]
     else:
-        items = await asyncio.to_thread(_fetch_stock_news, symbol, count)
+        items = await _fetch_or_empty(_fetch_stock_news, symbol, count)
     result = {
         "symbol": symbol,
         "items": items,
@@ -985,6 +1120,7 @@ async def get_stock_news(
     if items:
         _save_cache(ck, result)
     else:
+        _NEG_CACHE[ck] = time.time() + _NEG_TTL  # 60s 内别再撞死源
         stale = _load_stale(ck)
         if stale:
             return stale
@@ -998,10 +1134,10 @@ async def ai_news_summary(symbol: str | None = None):
     from quantforge.api.ai_client import chat
 
     if symbol:
-        items = await asyncio.to_thread(_fetch_stock_news, symbol, 20)
+        items = await _fetch_or_empty(_fetch_stock_news, symbol, 20)
     else:
-        flash_items = await asyncio.to_thread(_fetch_flash, 20)
-        anns = await asyncio.to_thread(_fetch_announcements, "", 20)
+        flash_items = await _fetch_or_empty(_fetch_flash, 20)
+        anns = await _fetch_or_empty(_fetch_announcements, "", 20)
         items = flash_items + [_format_announcement(it) for it in anns]
 
     if not items:
@@ -1060,17 +1196,20 @@ def _norm_symbol(code: str) -> str:
     return c
 
 
-async def _wl_one_stock_news(code: str, per_code: int) -> list[dict]:
-    """单只个股资讯(每只 15min 缓存，重复聚合很便宜)。"""
+async def _wl_one_stock_ann(code: str, per_code: int) -> list[dict]:
+    """单只个股公告(每只 15min 缓存)。只取东财个股公告，不含新闻/快讯。"""
     sym = _norm_symbol(code)
     if not sym:
         return []
-    ck = f"wlnews_{sym}_{per_code}"
+    ck = f"wlann_{sym}_{per_code}"
     cached = _load_cache(ck, ttl_minutes=15)
     if cached is not None:
         items = cached.get("items", [])
     else:
-        items = await asyncio.to_thread(_fetch_stock_news, sym, per_code)
+        raw = await asyncio.to_thread(_fetch_announcements, sym, per_code)
+        items = [_format_announcement(it) for it in raw]
+        items.sort(key=lambda x: (x.get("date", ""), x.get("time", "")), reverse=True)
+        items = items[:per_code]
         if items:
             _save_cache(ck, {"items": items})
         else:
@@ -1083,12 +1222,87 @@ async def _wl_one_stock_news(code: str, per_code: int) -> list[dict]:
     return out
 
 
+# ── 盘口异动 (东财盘中异动) ─────────────────────────────────────────────────────
+#
+# stock_changes_em 按「异动类型」返回全市场当日触发该异动的个股，需逐类型拉取后
+# 按 6 位代码建索引，再过滤出自选股。整体 3min 缓存(全市场共享，自选聚合很便宜)。
+_CHANGE_TYPES_POS = ["火箭发射", "快速反弹", "大笔买入", "封涨停板", "有大买盘", "60日新高"]
+_CHANGE_TYPES_NEG = ["加速下跌", "高台跳水", "大笔卖出", "封跌停板", "有大卖盘", "60日新低"]
+_CHANGE_TYPES = _CHANGE_TYPES_POS + _CHANGE_TYPES_NEG
+
+
+def _fetch_changes_index() -> dict[str, list[dict]]:
+    """拉取当日全市场盘口异动，按 6 位代码建索引: code -> [异动条目...]。"""
+    if not _AKSHARE_AVAILABLE:
+        return {}
+    ck = "changes_index"
+    cached = _load_cache(ck, ttl_minutes=3)
+    if cached is not None:
+        return cached.get("index", {})
+
+    index: dict[str, list[dict]] = {}
+    for typ in _CHANGE_TYPES:
+        try:
+            df = ak.stock_changes_em(symbol=typ)
+        except Exception as e:
+            logger.debug(f"盘口异动 {typ} 获取失败: {e}")
+            continue
+        if df is None or df.empty:
+            continue
+        sentiment = "positive" if typ in _CHANGE_TYPES_POS else "negative"
+        for _, row in df.iterrows():
+            code = re.sub(r"\D", "", str(row.get("代码", "")))[:6]
+            if not code:
+                continue
+            index.setdefault(code, []).append({
+                "type_name": typ,
+                "time": str(row.get("时间", "")),
+                "info": str(row.get("相关信息", "")),
+                "sentiment": sentiment,
+            })
+
+    if index:
+        _save_cache(ck, {"index": index})
+    else:
+        stale = _load_stale(ck)
+        if stale:
+            return stale.get("index", {})
+    return index
+
+
+def _changes_for_stock(code: str, index: dict, limit: int) -> list[dict]:
+    """从全市场异动索引中取出某只自选股的异动，转成资讯流条目结构。"""
+    sym = _norm_symbol(code)
+    raw = index.get(sym, [])
+    if not raw:
+        return []
+    today = _dt.date.today().strftime("%Y-%m-%d")
+    out = []
+    for ch in sorted(raw, key=lambda x: x.get("time", ""), reverse=True)[:limit]:
+        out.append({
+            "id": f"chg_{sym}_{ch['type_name']}_{ch.get('time', '')}",
+            "title": ch["type_name"],
+            "content": "",
+            "date": today,
+            "time": (ch.get("time", "") or "")[:5],
+            "source": "盘口异动",
+            "url": "",
+            "type": "change",
+            "category": ch["type_name"],
+            "sentiment": ch.get("sentiment", "neutral"),
+            "stocks": [{"code": sym, "name": ""}],
+            "wl_code": code,
+            "symbol": sym,
+        })
+    return out
+
+
 @router.post("/watchlist")
 async def get_watchlist_news(req: WatchlistNewsRequest):
-    """聚合自选股的个股新闻 + 公告，按时间倒序成一条资讯流(异动一眼看)。
+    """聚合自选股的「公告 + 盘口异动」，按时间倒序成一条资讯流(只看自选股自己的
+    公告和异动情况，不掺市场新闻)。
 
-    每只个股 15min 缓存、并发 6，整体再做标题去重。push2/THS 间歇失败的只
-    静默跳过，不影响其余。"""
+    公告按只 15min 缓存、并发 6；异动用全市场 3min 缓存索引一次拉取后过滤。"""
     codes = [c.strip().upper() for c in (req.codes or []) if c.strip()][:50]
     if not codes:
         return {"items": [], "total": 0, "updated_at": _dt.datetime.now().isoformat(timespec="seconds")}
@@ -1099,15 +1313,19 @@ async def get_watchlist_news(req: WatchlistNewsRequest):
     async def _guard(c: str):
         async with sem:
             try:
-                return await _wl_one_stock_news(c, per_code)
+                return await _wl_one_stock_ann(c, per_code)
             except Exception as e:
-                logger.debug(f"watchlist news {c} failed: {e}")
+                logger.debug(f"watchlist ann {c} failed: {e}")
                 return []
 
-    batches = await asyncio.gather(*[_guard(c) for c in codes])
+    batches, changes_index = await asyncio.gather(
+        asyncio.gather(*[_guard(c) for c in codes]),
+        asyncio.to_thread(_fetch_changes_index),
+    )
 
     seen = set()
     merged = []
+    # 公告
     for items in batches:
         for it in items:
             key = (it.get("wl_code", ""), (it.get("title") or "")[:30])
@@ -1115,6 +1333,15 @@ async def get_watchlist_news(req: WatchlistNewsRequest):
                 continue
             seen.add(key)
             merged.append(it)
+    # 盘口异动
+    for c in codes:
+        for it in _changes_for_stock(c, changes_index, per_code):
+            key = (it.get("wl_code", ""), "chg", it.get("title", ""), it.get("time", ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(it)
+
     merged.sort(key=lambda x: (x.get("date", ""), x.get("time", "")), reverse=True)
     merged = merged[:max(10, min(req.limit, 150))]
 

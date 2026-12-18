@@ -1,11 +1,10 @@
 """AI 推荐策略的可回测包装。
 
-把「AI 每日推荐」里两个**日线、单标的**可表达的规则策略包装成标准 Strategy，
+把「AI 每日推荐」里**日线、单标的**可表达的规则策略包装成标准 Strategy，
 让它们能进回测引擎跑历史，与 AI 推荐页保持同一套信号逻辑（直接复用
-``analysis.momentum`` / ``analysis.pring``，不重写指标）：
+``analysis.momentum``，不重写指标）：
 
   - ``MomentumPickStrategy``  动能买点（四维动能 + 阈值穿越 + ATR 止盈止损）
-  - ``PringPickStrategy``     普林格 KST 周期（低位金叉 + 长周期向上 + 站上MA50）
 
 逐根 K 线把「截至当前」的历史喂给扫描器，状态转为 buy 时开仓、转为 sell 或触及
 止损/止盈时平仓——等价于「每次该信号触发就买入、按策略规则离场」的回测。
@@ -136,33 +135,4 @@ class MomentumPickStrategy(_BaseAiPickStrategy):
             if str(sig.get("date")) == last_date:
                 action = sig.get("type")  # "buy" / "sell"
         levels = {"stop": cur.get("stop_price"), "target": cur.get("target_price")}
-        return action, levels
-
-
-class PringPickStrategy(_BaseAiPickStrategy):
-    """普林格 KST 周期（AI 推荐「普林格KST周期」页的回测版）。"""
-
-    name: ClassVar[str] = "ai_pring_pick"
-    description: ClassVar[str] = "普林格 KST 周期金叉（AI 推荐·普林格 回测版）"
-    author: ClassVar[str] = "QuantForge"
-    warmup: int = 80          # KST 长周期需要更长预热
-
-    def __init__(self, ctx: StrategyContext, params: dict | None = None):
-        super().__init__(ctx, params)
-        self._prev_state: str | None = None
-
-    def _signal(self, bars: list[dict]) -> tuple[str | None, dict]:
-        from quantforge.analysis import pring
-        k = pring.analyze(bars, pring.PringConfig())
-        if not k:
-            return None, {}
-        state = k.get("state")
-        action = None
-        # 状态由非买入翻成 buy → 开仓；翻成 sell → 平仓（边沿触发，避免重复下单）
-        if state == "buy" and self._prev_state != "buy":
-            action = "buy"
-        elif state == "sell" and self._prev_state not in (None, "sell"):
-            action = "sell"
-        self._prev_state = state
-        levels = {"stop": k.get("stop_price"), "target": k.get("target_price")}
         return action, levels

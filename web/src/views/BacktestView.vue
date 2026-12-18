@@ -40,19 +40,39 @@
             />
           </div>
           <!-- dropdown -->
-          <div v-if="showDrop && (dropItems.length || (!symQ.trim() && recentItems.length))" class="sym-drop">
+          <div v-if="showDrop && (dropItems.length || (!symQ.trim() && (recentItems.length || watchItems.length)))" class="sym-drop">
             <!-- Recent AI picks (when no query) -->
             <template v-if="!symQ.trim() && recentItems.length">
-              <div class="drop-section-label">最近AI推荐</div>
+              <div class="drop-section-label">
+                <span>最近AI推荐</span>
+                <span class="drop-action" @mousedown.prevent="addAllRecent">全部加入</span>
+              </div>
               <div
                 v-for="item in recentItems" :key="item.code + item.date"
-                class="drop-row"
+                :class="['drop-row', isPicked(item.code) && 'picked']"
                 @mousedown.prevent="pickItem(item)"
               >
                 <span class="dr-code">{{ item.code }}</span>
                 <span class="dr-name">{{ item.name }}</span>
                 <span class="dr-date">{{ item.date }}</span>
                 <span class="dr-tag ai-tag">AI精选</span>
+              </div>
+            </template>
+            <!-- My watchlist (when no query, logged in) -->
+            <template v-if="!symQ.trim() && watchItems.length">
+              <div class="drop-section-label">
+                <span>我的自选 ({{ watchItems.length }})</span>
+                <span class="drop-action" @mousedown.prevent="addAllWatch">全部加入</span>
+              </div>
+              <div
+                v-for="item in watchItems" :key="'wl' + item.code"
+                :class="['drop-row', isPicked(item.code) && 'picked']"
+                @mousedown.prevent="pickItem(item)"
+              >
+                <span class="dr-code">{{ item.code }}</span>
+                <span class="dr-name">{{ item.name }}</span>
+                <span v-if="item.hasData" class="dr-tag">本地</span>
+                <span class="dr-mkt">{{ item.mkt }}</span>
               </div>
             </template>
             <!-- Search results (when typing) -->
@@ -142,7 +162,7 @@
             <span class="leg"><i class="leg-dot" style="background:#16a34a"></i>平仓卖出</span>
           </div>
         </div>
-        <v-chart :option="klineOpt" autoresize style="height:500px" />
+        <v-chart :option="klineOpt" autoresize class="kline-chart" />
       </div>
 
       <!-- Equity -->
@@ -185,8 +205,12 @@ import VChart from '../charts'
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import axios from 'axios'
+import { useWatchlistStore } from '../stores/watchlist'
+import { useDialog } from '../composables/useDialog'
+const { alert } = useDialog()
 
 const route = useRoute()
+const wlStore = useWatchlistStore()
 
 // ── State ─────────────────────────────────────────────────────────────────────
 const strategies  = ref([])
@@ -203,6 +227,13 @@ const symQ        = ref('')
 const nameMap     = ref({})
 const localSyms   = ref(new Set())
 const recentItems = ref([])   // recent AI-recommended stocks
+const watchItems = computed(() =>        // 我的自选快捷填入（复用 watchlist store）
+  wlStore.watchlist.map(s => ({
+    code: s.code, name: s.name || s.code,
+    hasData: localSyms.value.has(s.code),
+    mkt: inferMkt(s.code),
+  }))
+)
 const showDrop    = ref(false)
 const symInput    = ref(null)
 const pickerRef   = ref(null)
@@ -241,6 +272,22 @@ function focusInput() { nextTick(() => symInput.value?.focus()) }
 
 function pickItem(item) {
   if (!symbolList.value.includes(item.code)) symbolList.value.push(item.code)
+  symQ.value = ''; showDrop.value = false
+  nextTick(() => symInput.value?.focus())
+}
+
+const isPicked = (code) => symbolList.value.includes(code)
+
+function addAllRecent() {
+  for (const it of recentItems.value)
+    if (!symbolList.value.includes(it.code)) symbolList.value.push(it.code)
+  symQ.value = ''; showDrop.value = false
+  nextTick(() => symInput.value?.focus())
+}
+
+function addAllWatch() {
+  for (const it of watchItems.value)
+    if (!symbolList.value.includes(it.code)) symbolList.value.push(it.code)
   symQ.value = ''; showDrop.value = false
   nextTick(() => symInput.value?.focus())
 }
@@ -476,7 +523,7 @@ async function run() {
     pollTimer = setInterval(poll, 1500)
   } catch (e) {
     running.value = false
-    alert('提交失败: ' + (e.response?.data?.detail || e.message))
+    await alert('提交失败: ' + (e.response?.data?.detail || e.message))
   }
 }
 
@@ -590,12 +637,20 @@ onUnmounted(() => {
 .dr-date { font-size: 10px; color: var(--text-3); font-family: var(--font-mono); margin-left: auto; margin-right: 4px; }
 .ai-tag  { background: #4338ca22; color: #6366f1; }
 .drop-section-label {
+  display: flex; justify-content: space-between; align-items: center;
   padding: 6px 12px 4px;
   font-size: 10px; font-weight: 700; color: var(--text-3);
   text-transform: uppercase; letter-spacing: 0.05em;
   border-bottom: 1px solid var(--border);
   background: var(--bg-elevated);
 }
+.drop-action {
+  font-size: 11px; font-weight: 600; color: var(--accent);
+  text-transform: none; letter-spacing: 0; cursor: pointer;
+}
+.drop-action:hover { text-decoration: underline; }
+.drop-row.picked { opacity: 0.4; }
+.drop-row.picked:hover { background: transparent; }
 
 /* Date */
 .preset-row { display: flex; gap: 4px; flex-wrap: wrap; }
@@ -638,6 +693,7 @@ onUnmounted(() => {
 
 /* Chart */
 .chart-wrap { overflow: hidden; }
+.kline-chart { height: 500px; }
 .chart-hd { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px 4px; }
 .chart-title { font-size: 13px; font-weight: 600; color: var(--text-1); }
 .chart-sub { font-size: 11px; color: var(--text-3); }
@@ -666,9 +722,12 @@ onUnmounted(() => {
   .cfg-grid { grid-template-columns: 1fr 1fr; }
   .cfg-col:nth-child(1), .cfg-col:nth-child(2) { grid-column: 1 / -1; }
   .metrics-row { grid-template-columns: repeat(3, 1fr); }
+  .empty-card { padding: 32px 16px; }
+  .kline-chart { height: 360px; }
 }
 @media (max-width: 480px) {
   .cfg-grid { grid-template-columns: 1fr; }
   .metrics-row { grid-template-columns: repeat(2, 1fr); }
+  .run-btn { width: 100%; }
 }
 </style>

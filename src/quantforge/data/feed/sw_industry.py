@@ -17,6 +17,7 @@ import time
 from loguru import logger
 
 from quantforge.data.storage import db_cache as _db
+from quantforge.data.feed.akshare_compat import resolve_ak_fn
 
 _KIND = "sw_industry"
 _TTL = 7 * 86400  # 一周；申万一级行业归属变动罕见
@@ -48,7 +49,11 @@ def build_sw_industry_map(force: bool = False) -> dict[str, str]:
             logger.warning(f"sw_industry: akshare 不可用: {e}")
             return get_sw_industry_map()
         try:
-            first = ak.sw_index_first_info()
+            # 1.20.45 更名 index_first_info_sw, 兼容层解析(位置列序一致)
+            fn_first = resolve_ak_fn("sw_index_first_info")
+            if fn_first is None:
+                raise RuntimeError("akshare 申万一级行业接口不可用")
+            first = fn_first()
         except Exception as e:
             logger.warning(f"sw_industry: sw_index_first_info 失败: {e}")
             return get_sw_industry_map()

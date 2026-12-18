@@ -54,7 +54,7 @@ class EmailNotifier(BaseNotifier):
         html = f"<html><body><h2>{title}</h2><p>{html_body}</p></body></html>"
         msg.attach(MIMEText(html, "html", "utf-8"))
 
-        with smtplib.SMTP(self.smtp_host, self.smtp_port) as server:
+        with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=10) as server:
             server.ehlo()
             server.starttls()
             server.login(self.smtp_user, self.smtp_password)
@@ -67,5 +67,5 @@ class EmailNotifier(BaseNotifier):
             await asyncio.to_thread(self._send_sync, title, body)
             return NotifyResult(self.channel_name, True)
         except Exception as e:
-            logger.warning(f"Email notify error: {e}")
-            return NotifyResult(self.channel_name, False, str(e))
+            logger.warning(f"Email notify error: {type(e).__name__}")
+            return NotifyResult(self.channel_name, False, type(e).__name__)

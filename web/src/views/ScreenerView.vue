@@ -1031,10 +1031,10 @@ onUnmounted(() => {
 .screener-view { padding: 24px; display: flex; flex-direction: column; gap: 20px; }
 
 /* Tabs */
-.view-tabs { display: flex; gap: 3px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 3px; align-self: flex-start; }
-.view-tab { display: flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: calc(var(--radius-md) - 2px); background: transparent; border: none; color: var(--text-3); font-size: 13px; cursor: pointer; transition: all 0.15s; }
+.view-tabs { display: flex; gap: 2px; background: rgba(23, 35, 61, 0.06); border: none; border-radius: 10px; padding: 3px; align-self: flex-start; }
+.view-tab { display: flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 8px; background: transparent; border: none; color: var(--text-2); font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all 0.15s; }
 .view-tab:hover { color: var(--text-1); }
-.view-tab.active { background: var(--bg-elevated); color: var(--text-1); box-shadow: 0 1px 3px rgba(15,23,42,0.12); }
+.view-tab.active { background: var(--bg-surface); color: var(--text-1); box-shadow: 0 1px 3px rgba(23,35,61,0.14), 0 0 0 1px rgba(23,35,61,0.05); }
 
 /* Strategy mode */
 .strategy-mode { display: flex; flex-direction: column; gap: 16px; }
@@ -1046,7 +1046,7 @@ onUnmounted(() => {
 .cat-pill { display: flex; align-items: center; gap: 5px; background: var(--bg-surface); border: 1px solid var(--border); color: var(--text-3); border-radius: 20px; padding: 4px 12px; font-size: 12px; cursor: pointer; transition: all 0.12s; }
 .cat-pill:hover:not(.active) { color: var(--text-1); }
 .cat-pill-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
-.cat-pill-count { font-size: 10px; opacity: 0.7; background: rgba(255,255,255,0.08); border-radius: 10px; padding: 0 5px; }
+.cat-pill-count { font-size: 10px; opacity: 0.75; background: rgba(23,35,61,0.07); border-radius: 10px; padding: 0 5px; }
 
 /* Strategy groups */
 .strat-group { margin-bottom: 28px; }
@@ -1083,32 +1083,34 @@ onUnmounted(() => {
 
 .strat-hit-bar {
   display: flex; align-items: center; justify-content: space-between;
-  background: color-mix(in srgb, var(--sc, var(--accent)) 8%, var(--bg-base));
-  border: 1px solid color-mix(in srgb, var(--sc, var(--accent)) 25%, transparent);
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm); padding: 7px 10px;
 }
-.strat-hit-count { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--sc, var(--accent)); font-weight: 600; }
+.strat-hit-count { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-1); font-weight: 700; }
 .btn-view-stocks {
   font-size: 11px; font-weight: 600;
-  background: color-mix(in srgb, var(--sc, var(--accent)) 18%, transparent);
-  border: 1px solid color-mix(in srgb, var(--sc, var(--accent)) 40%, transparent);
-  color: var(--sc, var(--accent));
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  color: var(--text-2);
   border-radius: var(--radius-sm); padding: 3px 10px; cursor: pointer;
   transition: background 0.12s;
 }
-.btn-view-stocks:hover { background: color-mix(in srgb, var(--sc, var(--accent)) 28%, transparent); }
+.btn-view-stocks:hover { background: var(--bg-active); color: var(--text-1); }
 
 .strat-actions { margin-top: auto; padding-top: 4px; }
 .strat-run-btn {
   display: flex; align-items: center; justify-content: center; gap: 6px;
   width: 100%; padding: 7px;
-  background: color-mix(in srgb, var(--sc, var(--accent)) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--sc, var(--accent)) 35%, transparent);
-  color: var(--sc, var(--accent));
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  color: var(--text-2);
   border-radius: var(--radius-sm); font-size: 12px; font-weight: 600; cursor: pointer;
-  transition: background 0.12s;
+  transition: all 0.12s;
+  box-shadow: 0 1px 2px rgba(23,32,54,0.05);
 }
-.strat-run-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--sc, var(--accent)) 20%, transparent); }
+.strat-run-btn::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--sc, var(--accent)); flex-shrink: 0; }
+.strat-run-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-1); border-color: var(--border-light); transform: translateY(-1px); box-shadow: 0 3px 8px rgba(23,32,54,0.09); }
 .strat-run-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* Custom mode */
@@ -1313,5 +1315,9 @@ onUnmounted(() => {
   /* 详情/表单两列在窄屏堆叠 */
   .detail-grid { grid-template-columns: 1fr; }
   .form-row { grid-template-columns: 1fr; }
+  /* 模态头部/统计栏窄屏换行,策略卡片单列 */
+  .modal-header { flex-wrap: wrap; }
+  .modal-stats { flex-wrap: wrap; }
+  .strat-grid { grid-template-columns: 1fr; }
 }
 </style>

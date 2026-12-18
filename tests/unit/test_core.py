@@ -101,4 +101,4 @@ class TestSettings:
     def test_nested_access(self):
         settings = Settings()
         commission = settings.get("backtest.commission_rate")
-        assert commission == 0.0003
+        assert commission == 0.0001

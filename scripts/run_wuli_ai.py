@@ -1,5 +1,5 @@
 # 独立脚本：跑「物理AI」产业链分析
-# MAP 结果落 SQLite report_facts 表；REDUCE 走 Claude Code (Opus 4.8)
+# MAP 结果落 SQLite report_facts 表；REDUCE 走高质量模型(默认 glm5.2)
 import os
 import sys
 import asyncio
@@ -23,7 +23,8 @@ if env_file.exists():
         if k and k not in os.environ:
             os.environ[k] = v
 
-# MAP 也走 Claude Code (Opus 4.8)；REDUCE 同上
+# MAP 走默认 minimax-m3(量大廉价)；REDUCE 走默认 glm5.2(高质量)
+# 模型可在后台「按调用点配置」覆盖(industry_map / industry_research)
 # MAP 走默认 MiniMax（不设 QF_RESEARCH_MAP_PROVIDER）
 
 KEYWORD = "物理AI"

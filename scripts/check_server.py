@@ -3,7 +3,7 @@ from __future__ import annotations
 import os, sys, time
 import paramiko
 
-HOST = os.environ.get("DEPLOY_HOST", "106.12.146.52")
+HOST = os.environ.get("DEPLOY_HOST", "62.234.61.169")
 USER = os.environ.get("DEPLOY_USER", "root")
 PASSWORD = os.environ.get("DEPLOY_PASSWORD")
 

@@ -224,6 +224,7 @@ CREATE TABLE IF NOT EXISTS sector_metric_history (
     net_flow      REAL,
     amount_share  REAL,                      -- 板块成交额 / 当日全市场板块总成交额
     crowding      REAL,                      -- 当日合成拥挤度评分(0-100)，供趋势对比
+    approx        INTEGER DEFAULT 0,         -- 0=实时6因子合成；1=历史回填3因子近似(成交占比+动量+放量)
     PRIMARY KEY (kind, name, date)
 );
 CREATE INDEX IF NOT EXISTS idx_sector_hist_kd ON sector_metric_history(kind, date);
@@ -348,6 +349,22 @@ CREATE TABLE IF NOT EXISTS stock_kline (
 );
 CREATE INDEX IF NOT EXISTS idx_kline_code_period ON stock_kline(code, period, date);
 
+-- 个股资金流向日级(主力/大/中/小单净流入),来自东财 push2his 120日。
+-- 此前 capital_flow 路由仅实时拉取不入库,无法做序列分析与回测;落库后供
+-- 主力行为识别(放量滞涨出货/承接/建仓)复用。每(code,date)一行,增量 upsert。
+CREATE TABLE IF NOT EXISTS stock_capital_flow (
+    code        TEXT NOT NULL,
+    date        TEXT NOT NULL,          -- 'YYYY-MM-DD'
+    main_net    REAL,                   -- 主力净流入(元)= 超大单+大单
+    small_net   REAL,                   -- 小单净流入(元)
+    mid_net     REAL,                   -- 中单净流入(元)
+    big_net     REAL,                   -- 大单净流入(元)
+    main_pct    REAL,                   -- 主力净流入占比(%)
+    updated_at  TEXT,
+    PRIMARY KEY (code, date)
+);
+CREATE INDEX IF NOT EXISTS idx_capflow_code_date ON stock_capital_flow(code, date);
+
 -- 用户活跃日志：每次带 token 的 API 请求经全局中间件打一条点。
 -- 行级最细（user+path+方法+时间戳），上层 SQL 聚合出 DAU/功能热度/最近活跃。
 -- 仅保留最近 N 天（默认 90），定期裁剪以约束体积。
@@ -401,7 +418,7 @@ CREATE TABLE IF NOT EXISTS predictions (
     confidence        REAL,
     risk_level        TEXT,
     strategy_name     TEXT,
-    pick_strategy     TEXT DEFAULT 'momentum',  -- 哪种 AI 荐股策略产出(momentum|pring)
+    pick_strategy     TEXT DEFAULT 'momentum',  -- 哪种 AI 荐股策略产出(momentum|ultra|probe)
     hit_strategies    TEXT DEFAULT '[]',  -- JSON 数组
     verified          INTEGER DEFAULT 0,  -- 1=已定格
     entry_price       REAL,               -- 买入日开盘（结算基准）
@@ -457,7 +474,9 @@ CREATE TABLE IF NOT EXISTS feishu_messages (
     content_text TEXT DEFAULT '',
     content_raw  TEXT DEFAULT '',
     created_at   TEXT DEFAULT '',   -- ISO-8601（由毫秒时间戳转换）
-    fetched_at   TEXT DEFAULT ''
+    fetched_at   TEXT DEFAULT '',
+    app_id       TEXT DEFAULT '',   -- 来源飞书应用（本地 id，多应用用）
+    ocr_text     TEXT DEFAULT ''    -- 图片/视频里扒出的文字（OCR，异步回填；不进 upsert，防重抓冲掉）
 );
 CREATE INDEX IF NOT EXISTS idx_feishu_msg_chat    ON feishu_messages(chat_id);
 CREATE INDEX IF NOT EXISTS idx_feishu_msg_created ON feishu_messages(created_at DESC);
@@ -469,6 +488,7 @@ CREATE TABLE IF NOT EXISTS feishu_chats (
     description TEXT DEFAULT '',
     avatar      TEXT DEFAULT '',
     chat_type   TEXT DEFAULT '',
+    app_id      TEXT DEFAULT '',    -- 来源飞书应用（本地 id）
     updated_at  TEXT DEFAULT ''
 );
 
@@ -482,6 +502,47 @@ CREATE TABLE IF NOT EXISTS feishu_daily_summary (
     generated_at TEXT DEFAULT ''     -- ISO-8601
 );
 
+-- QQ 群消息（NapCat/OneBot-11 webhook 上报入库）。含图消息由 ocr_loop 下载
+-- 落盘 + RapidOCR 回填，refine_loop 走 LLM 去水印整理，push 循环推目标群。
+-- 2026-09-20 六野会迁飞书时随 QQ 链路退役删表代码（线上表与历史数据未删）；
+-- 2026-09-24 六野会回归 QQ（旧群恢复 1060879122）后重建，CREATE IF NOT EXISTS
+-- 对线上存量表无损。
+CREATE TABLE IF NOT EXISTS qq_group_messages (
+    message_id   TEXT PRIMARY KEY,    -- OneBot message_id（int 入库前归一化为 str）
+    group_id     INTEGER NOT NULL,
+    user_id      INTEGER DEFAULT 0,
+    sender       TEXT DEFAULT '',     -- 群名片 card || 昵称 nickname
+    ts           INTEGER DEFAULT 0,   -- 消息 time 字段（Unix 秒）
+    msg_type     TEXT DEFAULT 'text', -- text | image | mixed
+    text         TEXT DEFAULT '',
+    image_urls   TEXT DEFAULT '[]',   -- JSON 数组：原始图片 URL（rkey 会过期，须尽快下载）
+    images       TEXT DEFAULT '[]',   -- JSON 数组：下载后的本地文件名（平行，失败项 ''）
+    ocr_status   TEXT DEFAULT '',     -- ''无图 | pending | processing | done | failed
+    ocr_texts    TEXT DEFAULT '[]',   -- JSON 数组：每张图 OCR 文字（平行，失败 ''）
+    claimed_at   TEXT DEFAULT '',     -- OCR 循环认领时间（卡死重置依据，ISO-8601）
+    created_at   TEXT DEFAULT '',
+    fetched_at   TEXT DEFAULT '',
+    source       TEXT DEFAULT '',     -- LLM 整理来源分类 liuge | yege | other
+    refined      INTEGER DEFAULT 0,   -- 0 未整理 | 1 成功 | 3 重试耗尽放弃
+    ocr_raw      TEXT DEFAULT '[]',   -- JSON 数组：整理前 OCR 原文（refine 回退依据）
+    pushed       INTEGER DEFAULT 0    -- 推送标记 0 待推 | 1 已推 | 3 放弃
+);
+CREATE INDEX IF NOT EXISTS idx_qq_msg_group ON qq_group_messages(group_id);
+CREATE INDEX IF NOT EXISTS idx_qq_msg_ts    ON qq_group_messages(ts DESC);
+CREATE INDEX IF NOT EXISTS idx_qq_msg_ocr   ON qq_group_messages(ocr_status);
+
+CREATE TABLE IF NOT EXISTS daily_summary (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    generated_at   TEXT NOT NULL,      -- 生成时间点(ISO)，按此回看历史
+    window_start   TEXT DEFAULT '',
+    window_end     TEXT DEFAULT '',
+    summary        TEXT DEFAULT '',    -- 三源AI拼接的 Markdown
+    feishu_count   INTEGER DEFAULT 0,
+    blog_count     INTEGER DEFAULT 0,
+    fenchuan_count INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_daily_summary_gen ON daily_summary(generated_at);
+
 -- 调度器 leader 锁：多 worker 部署下只让一个 worker 跑后台/定时任务，避免
 -- 每日 LLM 重活翻倍、归档并发写竞态。一把锁一行(name)，owner 为持锁进程的
 -- 唯一标识，heartbeat 为最近一次续约的 unix 时间戳。锁过期(now-heartbeat>ttl)
@@ -491,6 +552,201 @@ CREATE TABLE IF NOT EXISTS scheduler_lock (
     owner     TEXT,               -- 持锁进程唯一标识，如 '12345-ab12cd34'
     heartbeat REAL                -- 最近续约的 unix 时间戳
 );
+
+-- 趋势预测记录（前瞻：预测日 D 预测标的未来 N 日方向，到期结算命中率）。
+-- 与 predictions 表（荐股命中验证，回看）相互独立，不混用：趋势预测无买/止/目标价，
+-- 只有方向（up/flat/down）+ 置信度 + 各窗口展望 + AI 研判。verified=1 表示已到期定格。
+CREATE TABLE IF NOT EXISTS trend_predictions (
+    id               TEXT PRIMARY KEY,   -- "{date}_{kind}_{code}"
+    date             TEXT NOT NULL,      -- 预测日 (YYYY-MM-DD)
+    kind             TEXT NOT NULL,      -- index | sector | stock
+    code             TEXT NOT NULL,
+    name             TEXT,
+    direction        TEXT,               -- up | flat | down（主方向）
+    confidence       INTEGER,            -- 0-100
+    strength         TEXT,               -- weak | moderate | strong
+    horizon_days     INTEGER DEFAULT 2,  -- 主结算窗口（交易日,2 日路径）
+    outlook_1d       TEXT,               -- D+1 日内展望方向
+    outlook_2d       TEXT,               -- D+2 日内展望方向
+    path             TEXT,               -- 2 日路径:先涨后跌/先跌后涨/单边涨/单边跌/震荡
+    outlook_3d       TEXT,               -- (历史兼容)3 日展望方向
+    outlook_5d       TEXT,               -- (历史兼容)5 日展望方向
+    key_signals      TEXT DEFAULT '[]',  -- JSON 数组（人类可读信号）
+    levels           TEXT DEFAULT '{}',  -- JSON {support,resistance,stop,target}
+    narrative        TEXT,               -- AI 综合研判（可空，降级时为模板文案）
+    dim_scores       TEXT DEFAULT '{}',  -- JSON 三维度{technical,sentiment,info,final_*}
+    benchmark        TEXT,               -- 基准代码（如 SH000300）
+    predicted_at     TEXT,
+    verified         INTEGER DEFAULT 0,  -- 1=已到期定格
+    entry_price      REAL,               -- 预测日后首个交易日开盘（结算基准）
+    actual_close     REAL,               -- 窗口末收盘
+    actual_return_pct REAL,              -- (actual_close-entry)/entry %
+    bench_change_pct REAL,               -- 同期基准涨跌（可空）
+    outcome          TEXT,               -- hit | miss | neutral | open
+    verified_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_trend_pred_date ON trend_predictions(date);
+CREATE INDEX IF NOT EXISTS idx_trend_pred_kind ON trend_predictions(kind);
+CREATE INDEX IF NOT EXISTS idx_trend_pred_code ON trend_predictions(code);
+
+CREATE TABLE IF NOT EXISTS factor_research_jobs (
+    job_id        TEXT PRIMARY KEY,
+    factor_names  TEXT NOT NULL,   -- json array
+    universe      TEXT,
+    n_codes       INTEGER,
+    n_stocks      INTEGER,
+    n_days        INTEGER,
+    panel_rows    INTEGER,
+    status        TEXT NOT NULL,
+    error         TEXT,
+    created_at    TEXT NOT NULL,
+    finished_at   TEXT,
+    result_json   TEXT,            -- 完整 ResearchResult (json, 大)
+    has_report    INTEGER DEFAULT 0,
+    report_html   TEXT             -- HTML 报告 (大)
+);
+CREATE INDEX IF NOT EXISTS idx_fr_jobs_created ON factor_research_jobs(created_at);
+
+-- 舆情监测快照（分主体×对象×日的净情感）。每日采集一次，窗口聚合=日期范围 SUM。
+-- subject: retail(散户) | institution(机构) | media(自媒体)
+-- object : market(大盘) | tech | pharma | consumer | newenergy | military |
+--          finance | realestate | cycle
+CREATE TABLE IF NOT EXISTS sentiment_snapshots (
+    date       TEXT NOT NULL,     -- 采集日 YYYY-MM-DD
+    subject    TEXT NOT NULL,
+    object     TEXT NOT NULL,
+    pos        INTEGER DEFAULT 0,
+    neg        INTEGER DEFAULT 0,
+    neu        INTEGER DEFAULT 0,
+    samples    INTEGER DEFAULT 0, -- 参与打分条数（含未命中情感词典的）
+    updated_at TEXT,
+    PRIMARY KEY (date, subject, object)
+);
+CREATE INDEX IF NOT EXISTS idx_sent_snap_date ON sentiment_snapshots(date);
+CREATE INDEX IF NOT EXISTS idx_sent_snap_obj ON sentiment_snapshots(object);
+
+-- 宽基ETF资金监测: 全市场ETF每日份额快照(上交所可回溯历史; 深交所仅当日快照向前累积)。
+-- 存全市场(~1958只)而非只存宽基: 分类规则变更/新指数发布时重刷 etf_meta 即全量生效,
+-- 无需重抓历史。净流入不落库——读取时由相邻两日份额差×当日收盘价推导(回填乱序无关)。
+CREATE TABLE IF NOT EXISTS etf_share_daily (
+    date       TEXT NOT NULL,     -- 交易日 YYYY-MM-DD
+    code       TEXT NOT NULL,     -- 基金代码 6位(5xxxxx/58xxxx=SH, 159xxx=SZ)
+    exchange   TEXT NOT NULL,     -- SH | SZ
+    name       TEXT,              -- 当日交易所简称(留痕改名)
+    share_yi   REAL,              -- 份额, 统一亿份(双所源单位均为份, 归一÷1e8)
+    close      REAL,              -- 当日收盘价(不复权, 腾讯K线盘后回填; NULL=未回填)
+    nav        REAL,              -- 单位净值(SZSE快照自带; SH 无→NULL)
+    updated_at TEXT,
+    PRIMARY KEY (date, code)
+);
+CREATE INDEX IF NOT EXISTS idx_etf_share_date ON etf_share_daily(date);
+CREATE INDEX IF NOT EXISTS idx_etf_share_code ON etf_share_daily(code);
+
+-- ETF 维度表: 每日由双所列表刷新。宽基分类标记在这一层(不在事实表)——
+-- BROAD_INDEXES 规则改了/新宽基指数发布, refresh_etf_meta 全量重分类即全量生效。
+CREATE TABLE IF NOT EXISTS etf_meta (
+    code       TEXT PRIMARY KEY,
+    name       TEXT,              -- 最新归一名称
+    exchange   TEXT,              -- SH | SZ
+    issuer     TEXT,              -- 基金管理人(SZSE快照有; SH 无→NULL, 前端容错)
+    listed     TEXT,              -- 上市日期
+    index_key  TEXT,              -- 宽基指数 key(analysis/etf_flow.BROAD_INDEXES); 非宽基→NULL
+    updated_at TEXT
+);
+
+-- 连板聚焦: 每日涨停池全量快照(archive 时反查 boards_of_code 存概念, '[]'=查无概念)。
+-- 复合主键(date, code)——单列 code 做主键会跨日覆盖历史。
+CREATE TABLE IF NOT EXISTS lianban_stocks (
+    date         TEXT NOT NULL,   -- YYYY-MM-DD
+    code         TEXT NOT NULL,
+    name         TEXT,
+    lianban      INTEGER DEFAULT 1,
+    industry     TEXT,            -- 东财所属行业(池自带, 行业口径聚合用)
+    change_pct   REAL,
+    price        REAL,            -- 最新价(涨停价)
+    amount       REAL,            -- 成交额(元)
+    float_mv     REAL,            -- 流通市值(元)
+    turnover     REAL,            -- 换手率%
+    fund         REAL,            -- 封板资金(元)
+    seal_first   TEXT,            -- 首次封板时间 HHMMSS
+    seal_last    TEXT,
+    zhaban_times INTEGER DEFAULT 0,-- 当日炸板次数
+    zt_stat      TEXT,            -- 东财涨停统计 "x/y"
+    concepts     TEXT,            -- json array 概念板块名
+    PRIMARY KEY (date, code)
+);
+CREATE INDEX IF NOT EXISTS idx_lianban_stocks_date ON lianban_stocks(date);
+
+-- 连板聚焦: 每日炸板池(曾涨停后开板; 炸板率=炸板/(涨停+炸板) 的分子明细)。
+CREATE TABLE IF NOT EXISTS lianban_zhaban (
+    date       TEXT NOT NULL,
+    code       TEXT NOT NULL,
+    name       TEXT,
+    industry   TEXT,
+    change_pct REAL,
+    PRIMARY KEY (date, code)
+);
+
+-- 连板聚焦: 每日情绪汇总(一日一行)。晋级率在 archive 时冻结进 promotion JSON,
+-- 不读表明日重算——保证曲线时间一致性。dt_count NULL=跌停池源不可得(仅近30日)。
+CREATE TABLE IF NOT EXISTS lianban_sentiment (
+    date          TEXT PRIMARY KEY,
+    zt_count      INTEGER DEFAULT 0,
+    dt_count      INTEGER,
+    zb_count      INTEGER DEFAULT 0,
+    seal_rate     REAL,
+    top_height    INTEGER DEFAULT 0,
+    lb_count      INTEGER DEFAULT 0, -- 连板家数(>=2板)
+    ladder_counts TEXT,              -- json {"1":12,"2":5,...}
+    promotion     TEXT,              -- json [{"from_h":1,"to_h":2,"base":30,"passed":9,"rate":30.0,"grade":"中"}]
+    updated_at    TEXT
+);
+
+-- AI物料/AI服务器价格追踪: 上游价格信号日频快照。series ∈ DXI / DXI_PCT /
+-- CHAIN:<group> / CHAIN_EXCESS20 (analysis/ai_materials); note 存来源日期或
+-- 逐股动量快照 JSON。DXI 首页无历史回溯, 序列自上线日起累积。
+CREATE TABLE IF NOT EXISTS ai_material_price (
+    date       TEXT NOT NULL,     -- YYYY-MM-DD (本地采集日)
+    series     TEXT NOT NULL,     -- DXI | DXI_PCT | CHAIN:<g> | CHAIN_EXCESS20
+    value      REAL,
+    note       TEXT,
+    updated_at TEXT,
+    PRIMARY KEY (date, series)
+);
+CREATE INDEX IF NOT EXISTS idx_ai_material_series ON ai_material_price(series, date);
+
+-- AI物料: 台厂月营收 (FinMind TaiwanStockMonthRevenue, 每月10日前披露)。
+-- 营收统一百万新台币; MoM/YoY 采集时自算(见 analysis/ai_materials.rev_records_from_rows)。
+CREATE TABLE IF NOT EXISTS tw_monthly_revenue (
+    stock_no   TEXT NOT NULL,     -- 台股代码 2330/2317/...
+    ym         TEXT NOT NULL,     -- 营收归属月 YYYY-MM
+    name       TEXT,
+    tag        TEXT,              -- foundry/server/power/dram/storage/osat
+    revenue_mn REAL,
+    mom_pct    REAL,
+    yoy_pct    REAL,
+    updated_at TEXT,
+    PRIMARY KEY (stock_no, ym)
+);
+CREATE INDEX IF NOT EXISTS idx_tw_revenue_ym ON tw_monthly_revenue(ym);
+
+-- 大盘量能预聚合(仪表盘量能曲线): 日频=每日16:00盘后正式快照(每日趋势唯一口径),
+-- 盘中=半小时一次+手动刷新的当日点(只保留当天, 聚合时跨日清理)。
+CREATE TABLE IF NOT EXISTS market_vol_daily (
+    date        TEXT PRIMARY KEY,  -- YYYY-MM-DD (交易日)
+    amount_yi   REAL,              -- 全市场成交额(亿元)
+    volume_yi   REAL,              -- 全市场成交量(亿手)
+    ratio       REAL,              -- 量比 = 当日量 ÷ 前5日均量
+    vs_prev_pct REAL,              -- 较上一交易日量 ±%
+    sh_chg      REAL,              -- 上证涨跌幅 %
+    updated_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS market_vol_intraday (
+    ts          TEXT PRIMARY KEY,  -- 聚合时间 ISO(含秒)
+    trade_date  TEXT NOT NULL,
+    amount_yi   REAL, volume_yi REAL, ratio REAL, vs_prev_pct REAL, sh_chg REAL
+);
+CREATE INDEX IF NOT EXISTS idx_mvi_date ON market_vol_intraday(trade_date);
 """
 
 
@@ -505,7 +761,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
                 conn.execute("ALTER TABLE blog_posts ADD COLUMN ai_title TEXT")
         except Exception as exc:
             logger.debug(f"_ensure_schema: blog_posts ai_title 补列跳过: {exc}")
-        # 幂等补列：老库的 predictions 没有 pick_strategy（区分动能/普林格荐股）。
+        # 幂等补列：老库的 predictions 没有 pick_strategy（区分动能/超短等荐股来源）。
         try:
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(predictions)")}
             if "pick_strategy" not in cols:
@@ -549,7 +805,63 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
                     conn.execute(ddl)
         except Exception as exc:
             logger.debug(f"_ensure_schema: sector_boards 指数字段补列跳过: {exc}")
-
+        # 幂等补列：老库的 sector_metric_history 没有 approx（回填3因子近似标记）。
+        try:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(sector_metric_history)")}
+            if "approx" not in cols:
+                conn.execute("ALTER TABLE sector_metric_history ADD COLUMN approx INTEGER DEFAULT 0")
+        except Exception as exc:
+            logger.debug(f"_ensure_schema: sector_metric_history approx 补列跳过: {exc}")
+        # 幂等补列：多飞书应用 —— feishu_messages / feishu_chats 加 app_id（来源应用）。
+        try:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(feishu_messages)")}
+            if "app_id" not in cols:
+                conn.execute("ALTER TABLE feishu_messages ADD COLUMN app_id TEXT DEFAULT ''")
+        except Exception as exc:
+            logger.debug(f"_ensure_schema: feishu_messages app_id 补列跳过: {exc}")
+        try:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(feishu_chats)")}
+            if "app_id" not in cols:
+                conn.execute("ALTER TABLE feishu_chats ADD COLUMN app_id TEXT DEFAULT ''")
+        except Exception as exc:
+            logger.debug(f"_ensure_schema: feishu_chats app_id 补列跳过: {exc}")
+        # 幂等补列：飞书图片/视频 OCR 文字 -- feishu_messages 加 ocr_text。
+        try:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(feishu_messages)")}
+            if "ocr_text" not in cols:
+                conn.execute("ALTER TABLE feishu_messages ADD COLUMN ocr_text TEXT DEFAULT ''")
+        except Exception as exc:
+            logger.debug(f"_ensure_schema: feishu_messages ocr_text 补列跳过: {exc}")
+        # 幂等补列：QQ 推送转发标记 -- feishu_messages 加 pushed（upsert 列清单不含
+        # 该列，重抓不会冲掉）。新列首次落库时立刻把存量标为已推，只推上线后的新增。
+        try:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(feishu_messages)")}
+            if "pushed" not in cols:
+                conn.execute("ALTER TABLE feishu_messages ADD COLUMN pushed INTEGER DEFAULT 0")
+                conn.execute("UPDATE feishu_messages SET pushed = 1")
+        except Exception as exc:
+            logger.debug(f"_ensure_schema: feishu_messages pushed 补列跳过: {exc}")
+        # 幂等补列：第二目标群转发标记 -- feishu_messages 加 pushed_extra（2026-11-10
+        # 新增第二转发通道，如「首富欣哥」群只收来源子集；主通道 pushed 互不影响）。
+        # 存量立刻标为已推，只推上线后的新增（同 pushed 首启不推历史）。
+        try:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(feishu_messages)")}
+            if "pushed_extra" not in cols:
+                conn.execute("ALTER TABLE feishu_messages ADD COLUMN pushed_extra INTEGER DEFAULT 0")
+                conn.execute("UPDATE feishu_messages SET pushed_extra = 1")
+        except Exception as exc:
+            logger.debug(f"_ensure_schema: feishu_messages pushed_extra 补列跳过: {exc}")
+        # 幂等补列：趋势预测三维度评分 -- trend_predictions 加 dim_scores。
+        try:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(trend_predictions)")}
+            if "dim_scores" not in cols:
+                conn.execute("ALTER TABLE trend_predictions ADD COLUMN dim_scores TEXT DEFAULT '{}'")
+            if "outlook_2d" not in cols:
+                conn.execute("ALTER TABLE trend_predictions ADD COLUMN outlook_2d TEXT")
+            if "path" not in cols:
+                conn.execute("ALTER TABLE trend_predictions ADD COLUMN path TEXT")
+        except Exception as exc:
+            logger.debug(f"_ensure_schema: trend_predictions 补列跳过: {exc}")
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1074,6 +1386,78 @@ def kline_upsert(code: str, period: str, bars: list[dict]) -> int:
 
 
 # ---------------------------------------------------------------------------
+# stock_capital_flow table - 个股资金流向日级(主力/大/中/小单净流入)
+# ---------------------------------------------------------------------------
+
+_CAP_FLOW_COLS = ["main_net", "small_net", "mid_net", "big_net", "main_pct"]
+
+
+def capital_flow_upsert(code: str, rows: list[dict]) -> int:
+    """Upsert 日级资金流行(主力/大/中/小单净流入)。
+
+    每行需 ``date``('YYYY-MM-DD')+ 任意净额列。来源:东财 push2his 120日。
+    返回写入行数。模式与 :func:`kline_upsert` 一致。
+    """
+    code = str(code).strip().upper()
+    tuples = []
+    for r in rows or []:
+        d = str(r.get("date") or r.get("datetime") or "")[:10]
+        if not d:
+            continue
+        tuples.append((code, d) + tuple(r.get(c) for c in _CAP_FLOW_COLS))
+    if not tuples:
+        return 0
+    cols = "code,date," + ",".join(_CAP_FLOW_COLS)
+    placeholders = ",".join(["?"] * (len(_CAP_FLOW_COLS) + 2))
+    update = ",".join(f"{c}=excluded.{c}" for c in _CAP_FLOW_COLS)
+    with _write_lock:
+        try:
+            _conn().executemany(
+                f"INSERT INTO stock_capital_flow({cols}) VALUES({placeholders}) "
+                f"ON CONFLICT(code, date) DO UPDATE SET {update}",
+                tuples,
+            )
+        except Exception as exc:
+            logger.warning(f"db_cache.capital_flow_upsert({code}) failed: {exc}")
+            return 0
+    return len(tuples)
+
+
+def capital_flow_load(code: str, limit: int = 120) -> list[dict]:
+    """返回某 code 的日级资金流(oldest->newest),默认近 120 日。
+
+    供主力行为识别做序列分析(连续净流出/净流入、主力净额累计等)。
+    """
+    code = str(code).strip().upper()
+    try:
+        rows = _conn().execute(
+            """SELECT date, main_net, small_net, mid_net, big_net, main_pct
+               FROM stock_capital_flow WHERE code=? ORDER BY date ASC""",
+            (code,),
+        ).fetchall()
+    except Exception as exc:
+        logger.debug(f"db_cache.capital_flow_load({code}) failed: {exc}")
+        return []
+    bars = [dict(r) for r in rows]
+    if limit is not None and len(bars) > limit:
+        bars = bars[-limit:]
+    return bars
+
+
+def capital_flow_last_date(code: str) -> str | None:
+    """某 code 已落库的最新资金流日期(增量更新判断用)。"""
+    code = str(code).strip().upper()
+    try:
+        row = _conn().execute(
+            "SELECT MAX(date) AS d FROM stock_capital_flow WHERE code=?", (code,)
+        ).fetchone()
+        return row["d"] if row and row["d"] else None
+    except Exception as exc:
+        logger.debug(f"db_cache.capital_flow_last_date({code}) failed: {exc}")
+        return None
+
+
+# ---------------------------------------------------------------------------
 # predictions table — AI 荐股预测记录 + 结算
 # ---------------------------------------------------------------------------
 # 替代 data/cache/predictions.json：平文件全量读改写在双 worker / 后台结算
@@ -1174,6 +1558,29 @@ def predictions_all() -> list[dict]:
     return [p for r in rows if (p := _row_to_pred(r))]
 
 
+def predictions_signal_dates(pick_strategy: str) -> dict[str, list[str]]:
+    """某策略全部历史荐股的「code -> 触发日期升序列表」（去重）。
+
+    只取 code/date 两列的轻量查询，供 hist5「历史信号后逐日涨幅」统计
+    （ai_picks）定位历史信号日；与验证页同源（同一 predictions 表）。
+    """
+    try:
+        rows = _conn().execute(
+            "SELECT code, date FROM predictions WHERE pick_strategy=? ORDER BY date",
+            (pick_strategy or "momentum",),
+        ).fetchall()
+    except Exception as exc:
+        logger.debug(f"db_cache.predictions_signal_dates({pick_strategy}) failed: {exc}")
+        return {}
+    out: dict[str, list[str]] = {}
+    for code, date in rows:
+        if code and date:
+            dates = out.setdefault(str(code), [])
+            if date not in dates:
+                dates.append(str(date))
+    return out
+
+
 def predictions_get(pred_id: str) -> dict | None:
     try:
         row = _conn().execute(
@@ -1234,6 +1641,282 @@ def predictions_count() -> int:
         return _conn().execute("SELECT COUNT(*) AS c FROM predictions").fetchone()["c"]
     except Exception:
         return 0
+
+
+# ── 大盘量能预聚合（market_vol_daily / market_vol_intraday，见 home.py 调度器） ──
+
+def mkvol_daily_upsert_many(rows: list[dict]) -> int:
+    """日频量能快照批量 upsert(按 date 幂等, 同日重跑覆盖 → 历史可自愈)。"""
+    tuples = [
+        (r.get("date"), r.get("amount_yi"), r.get("volume_yi"), r.get("ratio"),
+         r.get("vs_prev_pct"), r.get("sh_chg"), r.get("updated_at") or _now_iso())
+        for r in rows if r.get("date")
+    ]
+    if not tuples:
+        return 0
+    with _write_lock:
+        conn = _conn()
+        try:
+            conn.execute("BEGIN")
+            conn.executemany(
+                "INSERT INTO market_vol_daily(date, amount_yi, volume_yi, ratio, vs_prev_pct, sh_chg, updated_at) "
+                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(date) DO UPDATE SET "
+                "amount_yi=excluded.amount_yi, volume_yi=excluded.volume_yi, ratio=excluded.ratio, "
+                "vs_prev_pct=excluded.vs_prev_pct, sh_chg=excluded.sh_chg, updated_at=excluded.updated_at",
+                tuples)
+            conn.execute("COMMIT")
+        except Exception as exc:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            logger.warning(f"db_cache.mkvol_daily_upsert_many failed: {exc}")
+            return 0
+    return len(tuples)
+
+
+def mkvol_daily_recent(limit: int = 130) -> list[dict]:
+    """近 N 个交易日日频量能(升序返回)。"""
+    try:
+        rows = _conn().execute(
+            "SELECT * FROM market_vol_daily ORDER BY date DESC LIMIT ?", (limit,)
+        ).fetchall()
+    except Exception as exc:
+        logger.debug(f"db_cache.mkvol_daily_recent failed: {exc}")
+        return []
+    return [dict(r) for r in rows][::-1]
+
+
+def mkvol_intraday_add(row: dict) -> None:
+    """记一条当日盘中聚合点(ts 幂等)。"""
+    with _write_lock:
+        _conn().execute(
+            "INSERT INTO market_vol_intraday(ts, trade_date, amount_yi, volume_yi, ratio, vs_prev_pct, sh_chg) "
+            "VALUES(?,?,?,?,?,?,?) ON CONFLICT(ts) DO UPDATE SET "
+            "amount_yi=excluded.amount_yi, volume_yi=excluded.volume_yi, ratio=excluded.ratio, "
+            "vs_prev_pct=excluded.vs_prev_pct, sh_chg=excluded.sh_chg",
+            (row.get("ts"), row.get("trade_date"), row.get("amount_yi"), row.get("volume_yi"),
+             row.get("ratio"), row.get("vs_prev_pct"), row.get("sh_chg")))
+
+
+def mkvol_intraday_last(trade_date: str) -> dict | None:
+    """指定交易日最新一条盘中聚合点(无则 None)。"""
+    try:
+        r = _conn().execute(
+            "SELECT * FROM market_vol_intraday WHERE trade_date=? ORDER BY ts DESC LIMIT 1",
+            (trade_date,)).fetchone()
+    except Exception as exc:
+        logger.debug(f"db_cache.mkvol_intraday_last failed: {exc}")
+        return None
+    return dict(r) if r else None
+
+
+def mkvol_intraday_prune(keep_date: str) -> int:
+    """只保留当日盘中点(跨日清理, 「其他和周末不保存」)。"""
+    with _write_lock:
+        cur = _conn().execute("DELETE FROM market_vol_intraday WHERE trade_date < ?", (keep_date,))
+    return cur.rowcount or 0
+
+
+# ── 趋势预测（前瞻走势预测，与荐股 predictions 表独立） ────────────────────────
+_TREND_COLS = [
+    "id", "date", "kind", "code", "name", "direction", "confidence", "strength",
+    "horizon_days", "outlook_1d", "outlook_2d", "path", "outlook_3d", "outlook_5d", "key_signals",
+    "levels", "narrative", "dim_scores", "benchmark", "predicted_at", "verified",
+    "entry_price", "actual_close", "actual_return_pct", "bench_change_pct",
+    "outcome", "verified_at",
+]
+
+
+def _row_to_trend(row: sqlite3.Row | None) -> dict | None:
+    if row is None:
+        return None
+    d = {k: row[k] for k in _TREND_COLS}
+    d["verified"] = bool(d.get("verified"))
+    try:
+        d["key_signals"] = json.loads(d.get("key_signals") or "[]")
+    except Exception:
+        d["key_signals"] = []
+    try:
+        d["levels"] = json.loads(d.get("levels") or "{}") if d.get("levels") else {}
+    except Exception:
+        d["levels"] = {}
+    try:
+        d["dim_scores"] = json.loads(d.get("dim_scores") or "{}") if d.get("dim_scores") else {}
+    except Exception:
+        d["dim_scores"] = {}
+    return d
+
+
+def trend_upsert_many(rows: list[dict]) -> int:
+    """Bulk-upsert trend prediction rows (by id). 预测字段总是刷新（幂等重算）；
+    结算字段不在 upsert 写入（由 trend_update_settlement 单独回写），避免重算冲掉结算。"""
+    tuples = []
+    for r in rows:
+        rid = r.get("id")
+        if not rid:
+            continue
+        ks = r.get("key_signals")
+        ks = json.dumps(ks, ensure_ascii=False) if isinstance(ks, (list, dict)) else (ks or "[]")
+        lv = r.get("levels")
+        lv = json.dumps(lv, ensure_ascii=False) if isinstance(lv, (dict, list)) else (lv or "{}")
+        dm = r.get("dim_scores")
+        dm = json.dumps(dm, ensure_ascii=False) if isinstance(dm, (dict, list)) else (dm or "{}")
+        tuples.append((
+            rid, r.get("date"), r.get("kind"), r.get("code"), r.get("name"),
+            r.get("direction"), r.get("confidence"), r.get("strength"),
+            r.get("horizon_days") or 2, r.get("outlook_1d"), r.get("outlook_2d"),
+            r.get("path"), r.get("outlook_3d"),
+            r.get("outlook_5d"), ks, lv, r.get("narrative"), dm, r.get("benchmark"),
+            r.get("predicted_at"),
+            1 if r.get("verified") else 0, r.get("entry_price"), r.get("actual_close"),
+            r.get("actual_return_pct"), r.get("bench_change_pct"), r.get("outcome"),
+            r.get("verified_at"),
+        ))
+    if not tuples:
+        return 0
+    placeholders = ", ".join(["?"] * len(_TREND_COLS))
+    # ON CONFLICT 只刷新预测侧字段；结算侧（entry_price/actual_*/outcome/verified_at）
+    # 用 COALESCE 保留既有值，除非调用方显式带入（重算时不带，结算时走 update_settlement）。
+    sql = (
+        f"INSERT INTO trend_predictions({', '.join(_TREND_COLS)}) VALUES({placeholders}) "
+        "ON CONFLICT(id) DO UPDATE SET "
+        "date=excluded.date, kind=excluded.kind, code=excluded.code, name=excluded.name, "
+        "direction=excluded.direction, confidence=excluded.confidence, "
+        "strength=excluded.strength, horizon_days=excluded.horizon_days, "
+        "outlook_1d=excluded.outlook_1d, outlook_2d=excluded.outlook_2d, "
+        "path=excluded.path, outlook_3d=excluded.outlook_3d, "
+        "outlook_5d=excluded.outlook_5d, key_signals=excluded.key_signals, "
+        "levels=excluded.levels, narrative=excluded.narrative, "
+        "dim_scores=excluded.dim_scores, "
+        "benchmark=excluded.benchmark, predicted_at=excluded.predicted_at, "
+        "entry_price=COALESCE(excluded.entry_price, trend_predictions.entry_price), "
+        "actual_close=COALESCE(excluded.actual_close, trend_predictions.actual_close), "
+        "actual_return_pct=COALESCE(excluded.actual_return_pct, trend_predictions.actual_return_pct), "
+        "bench_change_pct=COALESCE(excluded.bench_change_pct, trend_predictions.bench_change_pct), "
+        "outcome=COALESCE(excluded.outcome, trend_predictions.outcome), "
+        "verified_at=COALESCE(excluded.verified_at, trend_predictions.verified_at)"
+    )
+    with _write_lock:
+        conn = _conn()
+        try:
+            conn.execute("BEGIN")
+            conn.executemany(sql, tuples)
+            conn.execute("COMMIT")
+        except Exception as exc:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            logger.warning(f"db_cache.trend_upsert_many failed: {exc}")
+            return 0
+    return len(tuples)
+
+
+def trend_all(kind: str | None = None, verified: bool | None = None,
+              date_from: str | None = None, date_to: str | None = None,
+              limit: int | None = None) -> list[dict]:
+    """List trend predictions, optionally filtered. 默认按 date DESC。"""
+    where, params = [], []
+    if kind:
+        where.append("kind=?"); params.append(kind)
+    if verified is not None:
+        where.append("verified=?"); params.append(1 if verified else 0)
+    if date_from:
+        where.append("date>=?"); params.append(date_from)
+    if date_to:
+        where.append("date<=?"); params.append(date_to)
+    sql = "SELECT * FROM trend_predictions"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY date DESC, confidence DESC"
+    if limit:
+        sql += f" LIMIT {int(limit)}"
+    try:
+        rows = _conn().execute(sql, params).fetchall()
+    except Exception as exc:
+        logger.debug(f"db_cache.trend_all failed: {exc}")
+        return []
+    return [p for r in rows if (p := _row_to_trend(r))]
+
+
+def trend_get(pred_id: str) -> dict | None:
+    try:
+        row = _conn().execute(
+            "SELECT * FROM trend_predictions WHERE id=?", (pred_id,)
+        ).fetchone()
+    except Exception:
+        return None
+    return _row_to_trend(row)
+
+
+def trend_get_by_date(date: str, kind: str | None = None) -> list[dict]:
+    """某预测日的全部趋势预测（前端历史回放 / 当日总览用）。"""
+    where, params = ["date=?"], [date]
+    if kind:
+        where.append("kind=?"); params.append(kind)
+    sql = ("SELECT * FROM trend_predictions WHERE " + " AND ".join(where)
+           + " ORDER BY kind, confidence DESC")
+    try:
+        rows = _conn().execute(sql, params).fetchall()
+    except Exception:
+        return []
+    return [p for r in rows if (p := _row_to_trend(r))]
+
+
+def trend_update_settlement(pred_id: str, fields: dict) -> None:
+    """Write settlement fields back to one trend prediction row."""
+    cols = [c for c in (
+        "verified", "entry_price", "actual_close", "actual_return_pct",
+        "bench_change_pct", "outcome", "verified_at",
+    ) if c in fields]
+    if not cols:
+        return
+    sets = ", ".join(f"{c}=?" for c in cols)
+    vals = [1 if c == "verified" and fields[c] else fields[c] for c in cols]
+    with _write_lock:
+        try:
+            _conn().execute(
+                f"UPDATE trend_predictions SET {sets} WHERE id=?", (*vals, pred_id)
+            )
+        except Exception as exc:
+            logger.warning(f"db_cache.trend_update_settlement({pred_id!r}) failed: {exc}")
+
+
+def trend_delete(ids: list[str]) -> int:
+    ids = [str(i) for i in (ids or []) if i]
+    if not ids:
+        return 0
+    with _write_lock:
+        try:
+            conn = _conn()
+            before = conn.execute("SELECT COUNT(*) AS c FROM trend_predictions").fetchone()["c"]
+            ph = ", ".join(["?"] * len(ids))
+            conn.execute(f"DELETE FROM trend_predictions WHERE id IN ({ph})", ids)
+            after = conn.execute("SELECT COUNT(*) AS c FROM trend_predictions").fetchone()["c"]
+            return int(before - after)
+        except Exception as exc:
+            logger.debug(f"db_cache.trend_delete failed: {exc}")
+            return 0
+
+
+def trend_count() -> int:
+    try:
+        return _conn().execute("SELECT COUNT(*) AS c FROM trend_predictions").fetchone()["c"]
+    except Exception:
+        return 0
+
+
+def trend_dates(limit: int = 60) -> list[dict]:
+    """有预测存档的日期清单（前端历史日期条用）。"""
+    try:
+        rows = _conn().execute(
+            "SELECT date, COUNT(*) AS n FROM trend_predictions "
+            "GROUP BY date ORDER BY date DESC LIMIT ?", (int(limit),)
+        ).fetchall()
+    except Exception:
+        return []
+    return [{"date": r["date"], "count": r["n"]} for r in rows]
 
 
 # ---------------------------------------------------------------------------
@@ -1603,7 +2286,7 @@ def sector_constituents_fresh(kind: str, board: str, ttl_seconds: int) -> bool:
 
 _SECTOR_HIST_COLS = [
     "change_pct", "turnover_rate", "amount", "market_cap",
-    "net_flow", "amount_share", "crowding",
+    "net_flow", "amount_share", "crowding", "approx",
 ]
 
 
@@ -1657,7 +2340,7 @@ def sector_history_load(kind: str, lookback_days: int = 90) -> dict[str, list[di
         cutoff = min(d["date"] for d in dates)
         rows = _conn().execute(
             "SELECT name, date, change_pct, turnover_rate, amount, market_cap, "
-            "net_flow, amount_share, crowding FROM sector_metric_history "
+            "net_flow, amount_share, crowding, approx FROM sector_metric_history "
             "WHERE kind=? AND date>=? ORDER BY name, date ASC",
             (kind, cutoff),
         ).fetchall()
@@ -1668,6 +2351,25 @@ def sector_history_load(kind: str, lookback_days: int = 90) -> dict[str, list[di
     for r in rows:
         out.setdefault(r["name"], []).append(dict(r))
     return out
+
+
+def sector_history_one(kind: str, name: str, lookback_days: int = 250) -> list[dict]:
+    """Daily metric history for a single board (oldest→newest), latest N dates.
+
+    Cheaper than :func:`sector_history_load` when only one board's trend is
+    needed (单一板块近一年拥挤度趋势).
+    """
+    try:
+        rows = _conn().execute(
+            "SELECT date, change_pct, turnover_rate, amount, amount_share, crowding, approx "
+            "FROM sector_metric_history WHERE kind=? AND name=? "
+            "ORDER BY date DESC LIMIT ?",
+            (kind, name, int(lookback_days)),
+        ).fetchall()
+    except Exception as exc:
+        logger.debug(f"db_cache.sector_history_one({kind!r},{name!r}) failed: {exc}")
+        return []
+    return [dict(r) for r in reversed(rows)]
 
 
 def boards_of_code(code: str, kind: str = "concept") -> list[str]:
@@ -2188,6 +2890,73 @@ def reports_summary_many(codes: list[str]) -> dict[str, dict]:
     return out
 
 
+# 自选股 overview 调研纪要徽标的短缓存：{frozenset(codes): (ts, {code: summary})}。
+# overview 会定时刷新,缓存 120s 避免每次重跑全量博文扫描。
+_blog_mentions_summary_cache: dict = {}
+
+
+def blog_mentions_summary_many(codes: list[str]) -> dict[str, dict]:
+    """{code: {count, latest_date}} — 近一年提及该股的调研纪要篇数/最新日期(自选股徽标)。
+
+    与 ``reports_summary_many`` 同为自选股 overview 的批量徽标：一次拉取近一年博文
+    (``created_at`` 有索引),再在内存里按「代码或完整股名(≥3字、非纯数字)出现在
+    标题+正文」校验每只股票的命中篇数,与 ``research._stock_blog_mentions`` 同口径。
+    结果按 ``frozenset(codes)`` 短缓存 120s。股名取自 ``stock_meta`` 表(本模块直读,
+    不反向 import stock_meta_cache,避免循环依赖)。
+    """
+    codes = [str(c) for c in (codes or []) if c]
+    if not codes:
+        return {}
+    key = frozenset(codes)
+    now = time.time()
+    cached = _blog_mentions_summary_cache.get(key)
+    if cached and now - cached[0] < 120:
+        return cached[1]
+    if len(_blog_mentions_summary_cache) > 64:          # 防多用户/多组合膨胀
+        _blog_mentions_summary_cache.clear()
+
+    # 一次性取全部股名(stock_meta 表小),建 code→name 供校验
+    try:
+        name_rows = _conn().execute("SELECT code, name FROM stock_meta").fetchall()
+    except Exception as exc:
+        logger.debug(f"blog_mentions_summary_many name load failed: {exc}")
+        name_rows = []
+    name_map = {r["code"]: (r["name"] or "").strip() for r in name_rows}
+
+    begin = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
+    try:
+        rows = _conn().execute(
+            "SELECT title, content_text, created_at FROM blog_posts "
+            "WHERE created_at >= ? ORDER BY created_at DESC",
+            (begin,),
+        ).fetchall()
+    except Exception as exc:
+        logger.debug(f"blog_mentions_summary_many posts load failed: {exc}")
+        return {}
+
+    out: dict[str, dict] = {}
+    for code in codes:
+        name = name_map.get(code, "")
+        # 代码强匹配；股名 ≥3 字才用作校验词（2 字名假阳性高,与 _stock_blog_mentions 一致）
+        needles = [code]
+        if name and len(name) >= 3 and not name.isdigit():
+            needles.append(name)
+        count = 0
+        latest_date: str | None = None
+        for r in rows:
+            blob = (r["title"] or "") + "\n" + (r["content_text"] or "")
+            if any(n in blob for n in needles):
+                count += 1
+                d = (r["created_at"] or "")[:10]
+                if d and (latest_date is None or d > latest_date):
+                    latest_date = d
+        if count:
+            out[code] = {"count": count, "latest_date": latest_date}
+
+    _blog_mentions_summary_cache[key] = (now, out)
+    return out
+
+
 def reports_global_latest_date() -> str | None:
     """全市场已入库个股研报的最新 publish_date（YYYY-MM-DD），库空时 None。
 
@@ -2650,7 +3419,7 @@ def report_facts_upsert_many(rows: list[dict]) -> int:
         f"ON CONFLICT(info_code) DO UPDATE SET {update_clause} "
         # 只升不降：版本变了（口径升级）或新模型质量 >= 旧模型，才覆盖。
         # text_hash 不参与写回判定——hash 轻微漂移（PDF 重提取排版差异）不允许
-        # 低质量模型（minimax）趁机覆盖高质量模型（opus）的抽取结果。
+        # 低质量模型（minimax）趁机覆盖高质量模型的抽取结果。
         "WHERE excluded.prompt_version IS NOT report_facts.prompt_version "
         "OR excluded.model_tier >= report_facts.model_tier"
     )
@@ -3034,7 +3803,7 @@ def blog_oldest_created(group_id: str) -> str | None:
 
 _FEISHU_MSG_COLS = [
     "message_id", "chat_id", "chat_name", "sender_id", "sender_type",
-    "msg_type", "content_text", "content_raw", "created_at",
+    "msg_type", "content_text", "content_raw", "created_at", "app_id",
 ]
 
 
@@ -3052,7 +3821,7 @@ def feishu_upsert_messages(rows: list[dict]) -> int:
             r.get("sender_id", ""), r.get("sender_type", "user"),
             r.get("msg_type", "text"),
             r.get("content_text", ""), r.get("content_raw", ""),
-            r.get("created_at", ""), now,
+            r.get("created_at", ""), r.get("app_id", ""), now,
         ))
     if not tuples:
         return 0
@@ -3105,20 +3874,28 @@ def _like_escape(s: str) -> str:
 def feishu_query(
     *, search: str | None = None, chat_id: str | None = None,
     content_prefixes: list[str] | None = None,
+    start_iso: str | None = None, end_iso: str | None = None,
+    has_image: bool | None = None,
+    has_video: bool | None = None,
     page: int = 1, page_size: int = 50
 ) -> tuple[list[dict], int]:
     """List feishu messages newest first, with optional text/chat filter.
 
     ``content_prefixes`` —— 正文须以其中**任一**前缀开头（OR；如震哥群「3：」「3:」），
     与搜索/群过滤取交集（AND）。空则不限。
+
+    ``start_iso`` / ``end_iso`` —— created_at 区间过滤（[start, end]，闭区间，ISO 字符串
+    按字典序比较即可，因 created_at 存的是 ``YYYY-MM-DDTHH:MM:SS`` 定长格式）。
+
+    ``has_image`` —— True 只看含图消息（正文含 markdown 图片语法或裸图链），False 反之。
     """
     clauses: list[str] = []
     params: list[Any] = []
     q = (search or "").strip()
     if q:
-        clauses.append("(content_text LIKE ? OR chat_name LIKE ?)")
+        clauses.append("(content_text LIKE ? OR ocr_text LIKE ? OR chat_name LIKE ?)")
         like = f"%{q}%"
-        params += [like, like]
+        params += [like, like, like]
     if chat_id:
         clauses.append("chat_id = ?")
         params.append(chat_id)
@@ -3127,6 +3904,25 @@ def feishu_query(
         ors = " OR ".join(["content_text LIKE ? ESCAPE '\\'"] * len(prefixes))
         clauses.append(f"({ors})")
         params += [f"{_like_escape(p)}%" for p in prefixes]
+    if start_iso:
+        clauses.append("created_at >= ?")
+        params.append(start_iso)
+    if end_iso:
+        clauses.append("created_at <= ?")
+        params.append(end_iso)
+    if has_image is True:
+        clauses.append("(content_text LIKE '%![_]%' OR content_text LIKE '%.jpg%' "
+                       "OR content_text LIKE '%.jpeg%' OR content_text LIKE '%.png%' "
+                       "OR content_text LIKE '%.gif%' OR content_text LIKE '%.webp%')")
+    elif has_image is False:
+        clauses.append("(content_text NOT LIKE '%![_]%' AND content_text NOT LIKE '%.jpg%' "
+                       "AND content_text NOT LIKE '%.jpeg%' AND content_text NOT LIKE '%.png%' "
+                       "AND content_text NOT LIKE '%.gif%' AND content_text NOT LIKE '%.webp%')")
+    if has_video is True:
+        # 视频以卡片里公网 mp4 链接形式存在（震哥62 等）；content_text 含 .mp4 等扩展名
+        clauses.append("(content_text LIKE '%.mp4%' OR content_text LIKE '%.mov%' "
+                       "OR content_text LIKE '%.avi%' OR content_text LIKE '%.mkv%' "
+                       "OR content_text LIKE '%.webm%' OR content_text LIKE '%.m4v%')")
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     conn = _conn()
     try:
@@ -3136,7 +3932,7 @@ def feishu_query(
         offset = (page - 1) * page_size
         rows = conn.execute(
             f"SELECT message_id, chat_id, chat_name, sender_id, sender_type, msg_type, "
-            f"content_text, created_at, fetched_at "
+            f"content_text, ocr_text, created_at, fetched_at "
             f"FROM feishu_messages {where} "
             f"ORDER BY created_at DESC LIMIT ? OFFSET ?",
             params + [page_size, offset],
@@ -3154,6 +3950,218 @@ def feishu_message_count() -> int:
         return 0
 
 
+# 含媒体的 content_raw 特征（与 feishu_messages_without_ocr 的挑活条件一致）。
+_FEISHU_MEDIA_LIKE = ("content_raw LIKE '%image_key%' OR content_raw LIKE '%file_key%' "
+                      "OR content_raw LIKE '%.mp4%'")
+
+# 系统消息（msg_type='system'：加退群/转让群主/管理员设置变更等）不是聊天内容，
+# 转发只会给目标群灌噪音（2026-09-23 六野会解散风波当天推了 2 条 admin 通知）。
+_FEISHU_SYSTEM_SKIP = "msg_type != 'system'"
+
+# 转发水位列白名单（f-string 拼进 SQL 前校验）：pushed=主通道（首富群），
+# pushed_extra=第二通道（如首富欣哥群，2026-11-10）。其余值一律回落主列。
+_PUSH_FLAG_COLS = ("pushed", "pushed_extra")
+
+
+def _push_flag_col(flag_col: str = "pushed") -> str:
+    return flag_col if flag_col in _PUSH_FLAG_COLS else "pushed"
+
+
+def feishu_msg_claim_push(chat_ids: list[str], limit: int = 10,
+                          flag_col: str = "pushed") -> list[dict]:
+    """挑指定群里「可推」的待转发消息（水位列=0，按时间升序）。
+
+    可推条件：非系统消息；不含媒体（纯文本/卡片文字，直接推）；含媒体但
+    OCR 已到终态（ocr_text != ''——有文字或终态空格标记均可，正文不丢）。在途
+    （含媒体且 ocr_text=''）不捞，下轮 OCR 完成后再推。
+    ``flag_col``：转发水位列，主通道 ``pushed`` / 第二通道 ``pushed_extra``。
+    供 push 后台循环用（「公众号」来源 → 飞书目标群转发的飞书来源）。
+    """
+    ids = [str(c) for c in (chat_ids or []) if c]
+    if not ids:
+        return []
+    ph = ", ".join(["?"] * len(ids))
+    col = _push_flag_col(flag_col)
+    where = (f"{col} = 0 AND chat_id IN ({ph}) "
+             f"AND {_FEISHU_SYSTEM_SKIP} "
+             f"AND (NOT ({_FEISHU_MEDIA_LIKE}) OR ocr_text != '')")
+    try:
+        rows = _conn().execute(
+            f"SELECT * FROM feishu_messages WHERE {where} "
+            f"ORDER BY created_at ASC LIMIT ?",
+            ids + [int(limit)],
+        ).fetchall()
+        return [dict(r) for r in rows]
+    except Exception as exc:
+        logger.warning(f"db_cache.feishu_msg_claim_push failed: {exc}")
+        return []
+
+
+def feishu_msg_mark_pushed(message_id: str, status: int = 1,
+                           flag_col: str = "pushed") -> bool:
+    """回写转发状态：1=已推，3=重试耗尽放弃。``flag_col`` 见 feishu_msg_claim_push。"""
+    try:
+        with _write_lock:
+            _conn().execute(
+                f"UPDATE feishu_messages SET {_push_flag_col(flag_col)} = ? "
+                f"WHERE message_id = ?",
+                (int(status), str(message_id)))
+        return True
+    except Exception as exc:
+        logger.warning(f"db_cache.feishu_msg_mark_pushed failed: {exc}")
+        return False
+
+
+def feishu_msg_has_pushed_twin(chat_id: str, sender_id: str, sender_type: str,
+                               content_text: str, created_at: str,
+                               exclude_message_id: str = "",
+                               window_secs: float = 5.0,
+                               flag_col: str = "pushed") -> bool:
+    """是否存在已推送的同款邻近消息（同群/同发送者/同正文，created_at 时间差
+    < ``window_secs`` 且水位列=1；``exclude_message_id`` 排除本条自身）。
+
+    供 push 转发去重：震哥62 等同步群的转投 bot 会把同一条上游消息在几百
+    毫秒内连投 2~3 遍（不同 message_id、内容一字不差，2026-09-22 实测）。
+    推送前查一下，存在已推同款即视为重复，由调用方跳过并标记本条已推。
+    查 DB 而非内存记忆——跨轮次、跨进程重启均有效。
+    ``flag_col``：按哪条转发通道的已推状态判重（两通道各自独立去重）。
+    """
+    try:
+        ts = datetime.fromisoformat(str(created_at or ""))
+        lo = (ts - timedelta(seconds=window_secs)).isoformat()
+        hi = (ts + timedelta(seconds=window_secs)).isoformat()
+        row = _conn().execute(
+            "SELECT COUNT(*) FROM feishu_messages "
+            f"WHERE chat_id = ? AND sender_id = ? AND sender_type = ? "
+            f"AND content_text = ? AND {_push_flag_col(flag_col)} = 1 "
+            "AND created_at BETWEEN ? AND ? AND message_id != ?",
+            (str(chat_id or ""), str(sender_id or ""), str(sender_type or ""),
+             str(content_text or ""), lo, hi,
+             str(exclude_message_id or ""))).fetchone()
+        return bool(row[0])
+    except Exception as exc:
+        logger.debug(f"db_cache.feishu_msg_has_pushed_twin failed: {exc}")
+        return False
+
+
+def feishu_find_mirror_chat(sender_id: str, speakers: list[str],
+                            exclude_chat_ids: list[str],
+                            window_days: float = 3.0) -> str:
+    """找转投 bot 近 ``window_days`` 天发过「含指定说话人签名消息」且不在排除
+    名单里的群，返回 chat_id（无命中返回 ``''``；多条命中取消息数最多者）。
+
+    供 push 镜像守望识别换群后的新镜像飞书群——说话人签名（如 ``【泡面加肉``）
+    2026-09-23 验证全网仅六野会镜像群命中，故命中即认为是对应群的新镜像。
+    """
+    # 说话人签名是「包含匹配」：签名后常带昵称后缀（如「【泡面加肉（大金融是渣男）】」）
+    sps = [f"%{str(s)}%" for s in (speakers or []) if s]
+    if not sps or not str(sender_id or ""):
+        return ""
+    excl = [str(c) for c in (exclude_chat_ids or []) if c]
+    since = (datetime.now() - timedelta(days=window_days)).isoformat()
+    likes = " OR ".join(["content_text LIKE ?"] * len(sps))
+    where = f"sender_id = ? AND created_at > ? AND ({likes})"
+    args: list = [str(sender_id), since] + sps
+    if excl:
+        where += f" AND chat_id NOT IN ({', '.join(['?'] * len(excl))})"
+        args += excl
+    try:
+        row = _conn().execute(
+            f"SELECT chat_id, COUNT(*) AS n FROM feishu_messages "
+            f"WHERE {where} GROUP BY chat_id ORDER BY n DESC LIMIT 1",
+            args).fetchone()
+        return str(row["chat_id"]) if row and row["chat_id"] else ""
+    except Exception as exc:
+        logger.debug(f"db_cache.feishu_find_mirror_chat failed: {exc}")
+        return ""
+
+
+def feishu_msg_claim_push_filtered(exclude_chat_ids: list[str], suffixes: list[str],
+                                   limit: int = 10) -> list[dict]:
+    """挑「排除群之外」正文/OCR 以指定后缀结尾的待转发消息（pushed=0，时间升序）。
+
+    供 push 兜底转发用：来源群之外的飞书群，正文或 OCR 文字去首尾空白后以
+    「分享/赠送」等后缀结尾的（如网盘资源「…的分享」），转发到目标群。
+    TRIM 掉首尾空白（空格/制表/换行）后 LIKE 匹配，防尾随空白漏判；其余可推
+    条件与 feishu_msg_claim_push 一致（非系统消息；含媒体须 OCR 已到终态）。
+    排除群含来源群（全量转发路已覆盖）与目标群（防回环）。
+    """
+    ex = [str(c) for c in (exclude_chat_ids or []) if c]
+    sfx = [str(s) for s in (suffixes or []) if s]
+    if not ex or not sfx:
+        return []
+    trim_chars = " \t\r\n"
+    conds: list[str] = []
+    params: list = []
+    for s in sfx:
+        for col in ("content_text", "ocr_text"):
+            conds.append(f"TRIM({col}, ?) LIKE ?")
+            params += [trim_chars, f"%{s}"]
+    ex_ph = ", ".join(["?"] * len(ex))
+    where = (f"pushed = 0 AND chat_id NOT IN ({ex_ph}) "
+             f"AND {_FEISHU_SYSTEM_SKIP} "
+             f"AND (NOT ({_FEISHU_MEDIA_LIKE}) OR ocr_text != '') "
+             f"AND ({' OR '.join(conds)})")
+    try:
+        rows = _conn().execute(
+            f"SELECT * FROM feishu_messages WHERE {where} "
+            f"ORDER BY created_at ASC LIMIT ?",
+            ex + params + [int(limit)],
+        ).fetchall()
+        return [dict(r) for r in rows]
+    except Exception as exc:
+        logger.warning(f"db_cache.feishu_msg_claim_push_filtered failed: {exc}")
+        return []
+
+
+def feishu_msg_pending_push_count(chat_ids: list[str],
+                                  flag_col: str = "pushed") -> int:
+    """指定群里待推（含在途 OCR；不含永不推的系统消息）的消息数（best-effort）。
+
+    ``flag_col``：按哪条转发通道的水位列统计（主通道/第二通道各自独立）。
+    """
+    ids = [str(c) for c in (chat_ids or []) if c]
+    if not ids:
+        return 0
+    ph = ", ".join(["?"] * len(ids))
+    try:
+        return _conn().execute(
+            f"SELECT COUNT(*) FROM feishu_messages "
+            f"WHERE {_push_flag_col(flag_col)} = 0 AND chat_id IN ({ph}) "
+            f"AND {_FEISHU_SYSTEM_SKIP}",
+            ids).fetchone()[0]
+    except Exception:
+        return 0
+
+
+def feishu_msg_pending_push_filtered_count(exclude_chat_ids: list[str],
+                                           suffixes: list[str]) -> int:
+    """排除群之外、正文/OCR 以指定后缀结尾的待推消息数（best-effort，状态页用）。
+
+    与 feishu_msg_pending_push_count 同口径：含在途 OCR，不含系统消息。
+    """
+    ex = [str(c) for c in (exclude_chat_ids or []) if c]
+    sfx = [str(s) for s in (suffixes or []) if s]
+    if not ex or not sfx:
+        return 0
+    trim_chars = " \t\r\n"
+    conds: list[str] = []
+    params: list = []
+    for s in sfx:
+        for col in ("content_text", "ocr_text"):
+            conds.append(f"TRIM({col}, ?) LIKE ?")
+            params += [trim_chars, f"%{s}"]
+    ex_ph = ", ".join(["?"] * len(ex))
+    try:
+        return _conn().execute(
+            f"SELECT COUNT(*) FROM feishu_messages "
+            f"WHERE pushed = 0 AND chat_id NOT IN ({ex_ph}) "
+            f"AND {_FEISHU_SYSTEM_SKIP} AND ({' OR '.join(conds)})",
+            ex + params).fetchone()[0]
+    except Exception:
+        return 0
+
+
 def feishu_latest_fetch() -> str | None:
     try:
         row = _conn().execute(
@@ -3164,11 +4172,263 @@ def feishu_latest_fetch() -> str | None:
         return None
 
 
+# ---------------------------------------------------------------------------
+# qq_group_messages -- QQ 群消息（NapCat webhook 入库；OCR/refine/push 循环消费）
+# ---------------------------------------------------------------------------
+
+# OCR 认领卡死回收：processing 超过此时长（进程崩溃没回填）重置回 pending。
+_QQ_OCR_STALE_SECS = 600
+
+# 可推条件：纯文字直接推；含图消息等 OCR 终态（done 且 LLM 整理到终态、或
+# 下载全败 failed——正文照推不丢）再推，在途的不捞下轮再看（与 feishu_msg_claim_push
+# 同款节奏）。
+_QQ_PUSHABLE = ("(msg_type = 'text' "
+                "OR ocr_status = 'failed' "
+                "OR (ocr_status = 'done' AND refined != 0))")
+
+
+def qq_msg_insert(msg: dict) -> bool:
+    """一条 QQ 群消息入库（message_id 主键 INSERT OR IGNORE 去重）。返回是否新插入。
+
+    含图消息置 ocr_status='pending'，ocr_loop 自动接管下载+OCR；pushed=0 起步
+    （历史存量 9-18 前均为 pushed=1，不会重推）。
+    """
+    cols = ("message_id, group_id, user_id, sender, ts, msg_type, text, "
+            "image_urls, images, ocr_status, ocr_texts, created_at")
+    ph = ", ".join(["?"] * len(cols.split(",")))
+    try:
+        with _write_lock:
+            cur = _conn().execute(
+                f"INSERT OR IGNORE INTO qq_group_messages ({cols}) "
+                f"VALUES ({ph})",
+                (str(msg.get("message_id") or ""), int(msg.get("group_id") or 0),
+                 int(msg.get("user_id") or 0), str(msg.get("sender") or ""),
+                 int(msg.get("ts") or 0), str(msg.get("msg_type") or "text"),
+                 str(msg.get("text") or ""),
+                 str(msg.get("image_urls") or "[]"),
+                 str(msg.get("images") or "[]"),
+                 str(msg.get("ocr_status") or ""),
+                 str(msg.get("ocr_texts") or "[]"), _now_iso()))
+        return cur.rowcount > 0
+    except Exception as exc:
+        logger.warning(f"db_cache.qq_msg_insert failed: {exc}")
+        return False
+
+
+def qq_msg_query(search: str = "", group_id: int | None = None,
+                 has_image: bool | None = None, before_ts: int | None = None,
+                 source: str | None = None,
+                 limit: int = 100) -> tuple[list[dict], int, int, list[dict]]:
+    """搜索/过滤查询（前端聊天流页）。返回 (rows, total, days, groups_facets)。
+
+    days=有消息的自然日数；groups=[{group_id, count}] 按消息数降序（facets）。
+    """
+    where, params = [], []
+    if search:
+        where.append("(text LIKE ? OR sender LIKE ?)")
+        params += [f"%{search}%"] * 2
+    if group_id:
+        where.append("group_id = ?")
+        params.append(int(group_id))
+    if has_image:
+        where.append("msg_type IN ('image', 'mixed')")
+    if before_ts:
+        where.append("ts < ?")
+        params.append(int(before_ts))
+    if source in ("liuge", "yege", "other"):
+        where.append("source = ?")
+        params.append(source)
+    w = f"WHERE {' AND '.join(where)}" if where else ""
+    try:
+        conn = _conn()
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM qq_group_messages {w}", params).fetchone()[0]
+        days = conn.execute(
+            f"SELECT COUNT(DISTINCT date(ts, 'unixepoch')) AS d "
+            f"FROM qq_group_messages {w}", params).fetchone()[0]
+        groups = [dict(r) for r in conn.execute(
+            "SELECT group_id, COUNT(*) AS count FROM qq_group_messages "
+            "GROUP BY group_id ORDER BY count DESC LIMIT 50")]
+        rows = conn.execute(
+            f"SELECT * FROM qq_group_messages {w} "
+            f"ORDER BY ts DESC LIMIT ?", params + [max(1, min(int(limit), 500))]
+        ).fetchall()
+        return [dict(r) for r in rows], int(total), int(days), groups
+    except Exception as exc:
+        logger.warning(f"db_cache.qq_msg_query failed: {exc}")
+        return [], 0, 0, []
+
+
+def qq_msg_count() -> int:
+    try:
+        return _conn().execute(
+            "SELECT COUNT(*) FROM qq_group_messages").fetchone()[0]
+    except Exception:
+        return 0
+
+
+def qq_msg_pending_count() -> int:
+    """待 OCR（含卡在 processing 的）消息数。"""
+    try:
+        return _conn().execute(
+            "SELECT COUNT(*) FROM qq_group_messages "
+            "WHERE ocr_status IN ('pending', 'processing')").fetchone()[0]
+    except Exception:
+        return 0
+
+
+def qq_msg_source_counts() -> dict:
+    try:
+        rows = _conn().execute(
+            "SELECT source, COUNT(*) AS n FROM qq_group_messages "
+            "WHERE source != '' GROUP BY source").fetchall()
+        return {r["source"]: int(r["n"]) for r in rows}
+    except Exception:
+        return {}
+
+
+def qq_msg_latest_ts() -> int:
+    try:
+        row = _conn().execute(
+            "SELECT MAX(ts) AS m FROM qq_group_messages").fetchone()
+        return int(row["m"] or 0) if row else 0
+    except Exception:
+        return 0
+
+
+def qq_msg_claim_pending(limit: int = 10) -> list[dict]:
+    """认领一批 pending 消息（置 processing + claimed_at）供 ocr_loop 处理。
+
+    先回收卡死：processing 超过 _QQ_OCR_STALE_SECS（进程崩溃没回填）重置回
+    pending，防一条卡死的消息永久堵住后续（有图消息不推 OCR 终态就不可推）。
+    """
+    try:
+        with _write_lock:
+            conn = _conn()
+            stale_before = (datetime.now()
+                            - timedelta(seconds=_QQ_OCR_STALE_SECS)).isoformat()
+            conn.execute(
+                "UPDATE qq_group_messages SET ocr_status='pending' "
+                "WHERE ocr_status='processing' AND claimed_at < ?",
+                (stale_before,))
+            rows = conn.execute(
+                "SELECT * FROM qq_group_messages WHERE ocr_status='pending' "
+                "ORDER BY ts ASC LIMIT ?", (int(limit),)).fetchall()
+            out = [dict(r) for r in rows]
+            if out:
+                conn.execute(
+                    "UPDATE qq_group_messages SET ocr_status='processing', "
+                    "claimed_at=? WHERE message_id IN "
+                    f"({', '.join(['?'] * len(out))})",
+                    [_now_iso()] + [r["message_id"] for r in out])
+                for r in out:
+                    r["ocr_status"] = "processing"
+        return out
+    except Exception as exc:
+        logger.warning(f"db_cache.qq_msg_claim_pending failed: {exc}")
+        return []
+
+
+def qq_msg_update_media(message_id: str, images: str, status: str,
+                        ocr_texts: str) -> bool:
+    """OCR 循环回填：本地文件名清单 + 终态（done/failed）+ OCR 文字（同步写
+    ocr_raw 保留整理前原文，refine 的回退依据）。"""
+    try:
+        with _write_lock:
+            _conn().execute(
+                "UPDATE qq_group_messages SET images=?, ocr_status=?, "
+                "ocr_texts=?, ocr_raw=? WHERE message_id=?",
+                (str(images), str(status), str(ocr_texts), str(ocr_texts),
+                 str(message_id)))
+        return True
+    except Exception as exc:
+        logger.warning(f"db_cache.qq_msg_update_media failed: {exc}")
+        return False
+
+
+def qq_msg_claim_refine(limit: int = 3) -> list[dict]:
+    """挑一批「OCR done 未整理且 OCR 有文字」的消息供 refine_loop。"""
+    try:
+        rows = _conn().execute(
+            "SELECT * FROM qq_group_messages "
+            "WHERE ocr_status='done' AND refined=0 "
+            "AND EXISTS (SELECT 1 FROM json_each(ocr_raw) "
+            "            WHERE json_each.value != '') "
+            "ORDER BY ts ASC LIMIT ?", (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
+    except Exception as exc:
+        logger.debug(f"db_cache.qq_msg_claim_refine failed: {exc}")
+        return []
+
+
+def qq_msg_update_refine(message_id: str, source: str, ocr_texts: str,
+                         refined: int = 1) -> bool:
+    """refine 循环回填：来源分类 + 整理后文字（ocr_texts 覆写为 dialogs）。"""
+    try:
+        with _write_lock:
+            _conn().execute(
+                "UPDATE qq_group_messages SET source=?, ocr_texts=?, refined=? "
+                "WHERE message_id=?",
+                (str(source), str(ocr_texts), int(refined), str(message_id)))
+        return True
+    except Exception as exc:
+        logger.warning(f"db_cache.qq_msg_update_refine failed: {exc}")
+        return False
+
+
+def qq_msg_claim_push(group_ids: list[int], limit: int = 10) -> list[dict]:
+    """挑指定群里「可推」的待转发消息（pushed=0，按时间升序）。
+
+    可推条件见 _QQ_PUSHABLE——纯文字直接推，含图消息等 OCR+LLM 整理到终态
+    （或下载全败 failed）再推，保证图和整理文字一并发出去。
+    """
+    ids = [int(g) for g in (group_ids or []) if g]
+    if not ids:
+        return []
+    ph = ", ".join(["?"] * len(ids))
+    try:
+        rows = _conn().execute(
+            f"SELECT * FROM qq_group_messages "
+            f"WHERE pushed = 0 AND group_id IN ({ph}) AND {_QQ_PUSHABLE} "
+            f"ORDER BY ts ASC LIMIT ?", ids + [int(limit)]).fetchall()
+        return [dict(r) for r in rows]
+    except Exception as exc:
+        logger.warning(f"db_cache.qq_msg_claim_push failed: {exc}")
+        return []
+
+
+def qq_msg_pending_push_count(group_ids: list[int]) -> int:
+    """指定群里待推（含在途 OCR/整理）的消息数（best-effort）。"""
+    ids = [int(g) for g in (group_ids or []) if g]
+    if not ids:
+        return 0
+    ph = ", ".join(["?"] * len(ids))
+    try:
+        return _conn().execute(
+            f"SELECT COUNT(*) FROM qq_group_messages "
+            f"WHERE pushed = 0 AND group_id IN ({ph})", ids).fetchone()[0]
+    except Exception:
+        return 0
+
+
+def qq_msg_mark_pushed(message_id: str, status: int = 1) -> bool:
+    """回写转发状态：1=已推，3=重试耗尽放弃。"""
+    try:
+        with _write_lock:
+            _conn().execute(
+                "UPDATE qq_group_messages SET pushed = ? WHERE message_id = ?",
+                (int(status), str(message_id)))
+        return True
+    except Exception as exc:
+        logger.warning(f"db_cache.qq_msg_mark_pushed failed: {exc}")
+        return False
+
+
 def feishu_upsert_chats(chats: list[dict]) -> None:
-    """全量覆盖群列表缓存。"""
+    """全量覆盖群列表缓存（多应用：同群 upsert 覆盖 app_id 为最近来源）。"""
     now = _now_iso()
     tuples = [(c["chat_id"], c.get("name", ""), c.get("description", ""),
-               c.get("avatar", ""), c.get("chat_type", ""), now)
+               c.get("avatar", ""), c.get("chat_type", ""), c.get("app_id", ""), now)
               for c in chats if c.get("chat_id")]
     if not tuples:
         return
@@ -3177,10 +4437,11 @@ def feishu_upsert_chats(chats: list[dict]) -> None:
         try:
             conn.execute("BEGIN")
             conn.executemany(
-                "INSERT INTO feishu_chats(chat_id,name,description,avatar,chat_type,updated_at) "
-                "VALUES(?,?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET "
+                "INSERT INTO feishu_chats(chat_id,name,description,avatar,chat_type,app_id,updated_at) "
+                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET "
                 "name=excluded.name, description=excluded.description, "
-                "avatar=excluded.avatar, chat_type=excluded.chat_type, updated_at=excluded.updated_at",
+                "avatar=excluded.avatar, chat_type=excluded.chat_type, "
+                "app_id=excluded.app_id, updated_at=excluded.updated_at",
                 tuples,
             )
             conn.execute("COMMIT")
@@ -3195,12 +4456,44 @@ def feishu_upsert_chats(chats: list[dict]) -> None:
 def feishu_list_chats() -> list[dict]:
     try:
         rows = _conn().execute(
-            "SELECT chat_id, name, description, avatar, chat_type, updated_at "
+            "SELECT chat_id, name, description, avatar, chat_type, app_id, updated_at "
             "FROM feishu_chats ORDER BY name"
         ).fetchall()
         return [dict(r) for r in rows]
     except Exception:
         return []
+
+
+def feishu_delete_chats(chat_ids: list[str]) -> int:
+    """物理删除指定群列表缓存行（仅删 feishu_chats，不动 feishu_messages 历史消息）。
+
+    用于清理「飞书账号已没有该群」的失效标签：群标签消失，但已抓取的消息仍保留
+    （chat_name 冗余在消息表，删群不影响历史消息展示）。
+    """
+    ids = [c for c in (chat_ids or []) if c]
+    if not ids:
+        return 0
+    placeholders = ",".join(["?"] * len(ids))
+    with _write_lock:
+        conn = _conn()
+        try:
+            conn.execute("BEGIN")
+            cur = conn.execute(
+                f"DELETE FROM feishu_chats WHERE chat_id IN ({placeholders})",
+                ids,
+            )
+            conn.execute("COMMIT")
+            n = cur.rowcount if cur.rowcount >= 0 else len(ids)
+            if n:
+                logger.info(f"db_cache.feishu_delete_chats: removed {n} stale chats")
+            return n
+        except Exception as exc:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            logger.warning(f"db_cache.feishu_delete_chats failed: {exc}")
+            return 0
 
 
 def feishu_latest_msg_time(chat_id: str) -> str | None:
@@ -3234,7 +4527,7 @@ def feishu_window_messages(
     try:
         rows = _conn().execute(
             f"SELECT message_id, chat_id, chat_name, sender_type, msg_type, "
-            f"content_text, created_at FROM feishu_messages WHERE {where} "
+            f"content_text, ocr_text, created_at FROM feishu_messages WHERE {where} "
             f"ORDER BY created_at ASC",
             params,
         ).fetchall()
@@ -3242,6 +4535,95 @@ def feishu_window_messages(
     except Exception as exc:
         logger.warning(f"db_cache.feishu_window_messages failed: {exc}")
         return []
+
+
+def feishu_window_chat_counts(start_iso: str, end_iso: str) -> dict[str, int]:
+    """时间窗内有消息的 chat_id -> 条数。用于汇总空窗诊断（勾选群漏了活跃群时点名）。"""
+    try:
+        rows = _conn().execute(
+            "SELECT chat_id, COUNT(*) AS c FROM feishu_messages "
+            "WHERE created_at >= ? AND created_at < ? GROUP BY chat_id",
+            (start_iso, end_iso),
+        ).fetchall()
+        return {str(r["chat_id"]): int(r["c"]) for r in rows}
+    except Exception as exc:
+        logger.warning(f"db_cache.feishu_window_chat_counts failed: {exc}")
+        return {}
+
+
+def feishu_set_ocr_text(message_id: str, ocr_text: str) -> bool:
+    """回填一条消息的图片/视频 OCR 文字。返回是否写入（True=已写入）。
+
+    ocr_text 不走 upsert，仅此入口写，防重抓冲掉。空串不写（保留 '' 让下轮重试）；
+    单空格 ``" "`` 视作「已处理但无文字」标记，会写入以避免反复挑活（前端/汇总按
+    ``strip()`` 判空会隐藏它）。
+    """
+    mid = str(message_id or "")
+    if not mid:
+        return False
+    text = ocr_text or ""
+    if not text:
+        return False
+    with _write_lock:
+        conn = _conn()
+        try:
+            conn.execute("BEGIN")
+            cur = conn.execute(
+                "UPDATE feishu_messages SET ocr_text=? WHERE message_id=? AND ocr_text=''",
+                (text, mid),
+            )
+            conn.execute("COMMIT")
+            return cur.rowcount > 0
+        except Exception as exc:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            logger.warning(f"db_cache.feishu_set_ocr_text failed: {exc}")
+            return False
+
+
+def feishu_messages_without_ocr(limit: int = 20, chat_id: str | None = None,
+                                app_id: str | None = None) -> list[dict]:
+    """挑「含媒体但尚未 OCR」的消息（ocr_text='' 且 content_raw 含 image_key/file_key）。
+
+    供 OCR 后台循环 / 手动回填挑活。返回 message_id/chat_id/msg_type/content_raw/app_id。
+    app_id -- 仅挑该应用抓的消息。飞书图片资源仅对消息所属应用可见（错误码 234040
+    「message invisible to the operator」），OCR 须按 message.app_id 路由对应应用
+    token，否则跨应用下载全 400、被标空格永久跳过。
+    """
+    clauses = ["ocr_text = ''",
+               "(content_raw LIKE '%image_key%' OR content_raw LIKE '%file_key%' OR content_raw LIKE '%.mp4%')"]
+    params: list[Any] = []
+    if chat_id:
+        clauses.append("chat_id = ?")
+        params.append(chat_id)
+    if app_id:
+        clauses.append("app_id = ?")
+        params.append(app_id)
+    where = " AND ".join(clauses)
+    try:
+        rows = _conn().execute(
+            f"SELECT message_id, chat_id, msg_type, content_raw, app_id FROM feishu_messages "
+            f"WHERE {where} ORDER BY created_at DESC LIMIT ?",
+            params + [int(limit)],
+        ).fetchall()
+        return [dict(r) for r in rows]
+    except Exception as exc:
+        logger.warning(f"db_cache.feishu_messages_without_ocr failed: {exc}")
+        return []
+
+
+def feishu_ocr_pending_count() -> int:
+    """待 OCR 的媒体消息数（best-effort，供状态展示）。"""
+    try:
+        return _conn().execute(
+            "SELECT COUNT(*) FROM feishu_messages WHERE ocr_text = '' "
+            "AND (content_raw LIKE '%image_key%' OR content_raw LIKE '%file_key%' OR content_raw LIKE '%.mp4%')"
+        ).fetchone()[0]
+    except Exception:
+        return 0
+
 
 
 def feishu_summary_upsert(day: str, window_start: str, window_end: str,
@@ -3274,6 +4656,83 @@ def feishu_summary_get(day: str) -> dict | None:
         return dict(row) if row else None
     except Exception:
         return None
+
+
+# daily_summary - 三源(首富群+飞书群+机构荐股)AI拼接汇总，按生成时间点存档
+# fenchuan_count 列复用为首富群消息数（第三源计数，免改表；公众号源已移除）
+def daily_summary_insert(window_start: str, window_end: str, summary: str,
+                         feishu_count: int, blog_count: int,
+                         fenchuan_count: int):
+    """落库一份三源汇总（每次生成一份，不覆盖）。返回 id。"""
+    now = _now_iso()
+    with _write_lock:
+        conn = _conn()
+        try:
+            cur = conn.execute(
+                "INSERT INTO daily_summary"
+                "(generated_at, window_start, window_end, summary, "
+                "feishu_count, blog_count, fenchuan_count) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (now, window_start, window_end, summary,
+                 int(feishu_count), int(blog_count), int(fenchuan_count)),
+            )
+            return cur.lastrowid
+        except Exception as exc:
+            logger.warning(f"db_cache.daily_summary_insert failed: {exc}")
+            return None
+
+
+def daily_summary_get(id) -> dict | None:
+    try:
+        row = _conn().execute(
+            "SELECT id, generated_at, window_start, window_end, summary, "
+            "feishu_count, blog_count, fenchuan_count FROM daily_summary WHERE id=?",
+            (id,),
+        ).fetchone()
+        return dict(row) if row else None
+    except Exception:
+        return None
+
+
+def daily_summary_latest() -> dict | None:
+    try:
+        row = _conn().execute(
+            "SELECT id, generated_at, window_start, window_end, summary, "
+            "feishu_count, blog_count, fenchuan_count FROM daily_summary "
+            "ORDER BY id DESC LIMIT 1",
+        ).fetchone()
+        return dict(row) if row else None
+    except Exception:
+        return None
+
+
+def daily_summary_list(limit: int = 60) -> list[dict]:
+    """历史时间点列表（新到旧，不含正文）。"""
+    try:
+        rows = _conn().execute(
+            "SELECT id, generated_at, window_start, window_end, "
+            "feishu_count, blog_count, fenchuan_count "
+            "FROM daily_summary ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    except Exception:
+        return []
+
+
+def blog_posts_by_window(window_start: str, window_end: str,
+                         limit: int = 100) -> list[dict]:
+    """时间窗内的机构荐股文章（按 created_at 过滤，新到旧）。"""
+    try:
+        rows = _conn().execute(
+            "SELECT post_id, ai_title, title, content_text, author, created_at "
+            "FROM blog_posts WHERE created_at BETWEEN ? AND ? "
+            "ORDER BY created_at DESC LIMIT ?",
+            (window_start, window_end, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    except Exception:
+        return []
 
 
 def feishu_summary_list(limit: int = 60) -> list[dict]:
@@ -3591,6 +5050,29 @@ def get_online_users(timeout_secs: int = _ONLINE_TIMEOUT) -> list[dict]:
         return []
 
 
+def online_sessions_all() -> dict[str, dict]:
+    """{username: {session_start, last_seen, duration_secs}} 全量心跳表（含已离线账号）。
+
+    后台「最晚在线时间」用：心跳 last_seen（前端 30s 一次）比 activity_log
+    （仅触发功能时记）更接近真实的离开时间；在线时以二者较新者为准。
+    """
+    try:
+        rows = _conn().execute(
+            "SELECT username, session_start, last_seen, duration_secs FROM online_sessions"
+        ).fetchall()
+        return {
+            r["username"]: {
+                "session_start": r["session_start"],
+                "last_seen": r["last_seen"],
+                "duration_secs": r["duration_secs"] or 0,
+            }
+            for r in rows
+        }
+    except Exception as exc:
+        logger.debug(f"db_cache.online_sessions_all failed: {exc}")
+        return {}
+
+
 # ── 查询量级与分布 ───────────────────────────────────────────────────────────────
 
 def activity_hourly_distribution(days: int = 7) -> list[dict]:
@@ -3644,6 +5126,329 @@ def activity_query_volume(days: int = 30) -> dict:
         logger.debug(f"db_cache.activity_query_volume failed: {exc}")
         return {"total": 0, "daily_avg": 0, "peak": 0, "peak_day": "",
                 "recent_7d": 0, "prev_7d": 0, "week_over_week_pct": 0.0}
+
+
+# ── 因子研究历史持久化 ────────────────────────────────────────────
+def save_research_job(job: dict, report_html: str | None = None) -> None:
+    """upsert 因子研究 job 到 DB (含 result + report), 持久化历史。"""
+    jid = job.get("job_id")
+    if not jid:
+        return
+    result = job.get("result")
+    result_json = json.dumps(result, ensure_ascii=False) if result else None
+    res = result or {}
+    has_report = 1 if (report_html or res.get("has_report")) else 0
+    with _write_lock:
+        conn = _conn()
+        try:
+            conn.execute("BEGIN")
+            conn.execute(
+                """INSERT INTO factor_research_jobs
+                   (job_id, factor_names, universe, n_codes, n_stocks, n_days,
+                    panel_rows, status, error, created_at, finished_at,
+                    result_json, has_report, report_html)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(job_id) DO UPDATE SET
+                     factor_names=excluded.factor_names, universe=excluded.universe,
+                     n_codes=excluded.n_codes, n_stocks=excluded.n_stocks,
+                     n_days=excluded.n_days, panel_rows=excluded.panel_rows,
+                     status=excluded.status, error=excluded.error,
+                     finished_at=excluded.finished_at, result_json=excluded.result_json,
+                     has_report=excluded.has_report,
+                     report_html=COALESCE(excluded.report_html, factor_research_jobs.report_html)""",
+                (
+                    jid,
+                    json.dumps(job.get("factor_names", []), ensure_ascii=False),
+                    job.get("universe"),
+                    job.get("n_codes"),
+                    res.get("n_stocks"), res.get("n_days"), res.get("panel_rows"),
+                    job.get("status", "queued"), job.get("error"),
+                    job.get("created_at") or _now_iso(), job.get("finished_at"),
+                    result_json, has_report, report_html,
+                ),
+            )
+            conn.execute("COMMIT")
+        except Exception as exc:  # noqa: BLE001
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            logger.warning(f"db_cache.save_research_job failed: {exc}")
+
+
+def load_research_job(job_id: str) -> dict | None:
+    """从 DB 加载单个研究 job (含 result, 不含 report_html)。"""
+    with _write_lock:
+        conn = _conn()
+        try:
+            r = conn.execute(
+                "SELECT job_id, factor_names, universe, n_codes, n_stocks, n_days, "
+                "panel_rows, status, error, created_at, finished_at, result_json, has_report "
+                "FROM factor_research_jobs WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"db_cache.load_research_job failed: {exc}")
+            return None
+    if not r:
+        return None
+    d = dict(r)
+    d["factor_names"] = json.loads(d.get("factor_names") or "[]")
+    d["result"] = json.loads(d["result_json"]) if d.get("result_json") else None
+    d.pop("result_json", None)
+    return d
+
+
+def load_research_report(job_id: str) -> str | None:
+    """从 DB 加载 HTML 报告。"""
+    with _write_lock:
+        conn = _conn()
+        try:
+            r = conn.execute(
+                "SELECT report_html FROM factor_research_jobs WHERE job_id=?", (job_id,)
+            ).fetchone()
+        except Exception:
+            return None
+    return r["report_html"] if r else None
+
+
+def list_research_history(limit: int = 50) -> list[dict]:
+    """列出研究历史 (摘要, 不含 result/report)。按时间倒序。"""
+    with _write_lock:
+        conn = _conn()
+        try:
+            rows = conn.execute(
+                "SELECT job_id, factor_names, universe, n_codes, n_stocks, n_days, "
+                "status, created_at, finished_at "
+                "FROM factor_research_jobs ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"db_cache.list_research_history failed: {exc}")
+            return []
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["factor_names"] = json.loads(d.get("factor_names") or "[]")
+        out.append(d)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 连板聚焦 (每日涨停池快照 + 情绪汇总)
+# ---------------------------------------------------------------------------
+
+_LIANBAN_STOCK_COLS = [
+    "name", "lianban", "industry", "change_pct", "price", "amount", "float_mv",
+    "turnover", "fund", "seal_first", "seal_last", "zhaban_times", "zt_stat",
+    "concepts",
+]
+
+
+def lianban_stocks_upsert(date: str, rows: list[dict]) -> int:
+    """Upsert 某日涨停池全量快照。幂等(重跑覆盖), 返回写入行数。
+
+    rows 每项需 ``code`` + 任意 :data:`_LIANBAN_STOCK_COLS` 字段; concepts 传
+    list 时自动 json 序列化。
+    """
+    d = str(date or "")[:10]
+    if not d:
+        return 0
+    tuples = []
+    for r in rows or []:
+        code = str(r.get("code") or "").strip().zfill(6)
+        if not code:
+            continue
+        vals = []
+        for c in _LIANBAN_STOCK_COLS:
+            v = r.get(c)
+            if c == "concepts" and isinstance(v, (list, dict)):
+                v = json.dumps(v, ensure_ascii=False)
+            vals.append(v)
+        tuples.append((d, code) + tuple(vals))
+    if not tuples:
+        return 0
+    cols = "date,code," + ",".join(_LIANBAN_STOCK_COLS)
+    placeholders = ",".join(["?"] * (len(_LIANBAN_STOCK_COLS) + 2))
+    update = ",".join(f"{c}=excluded.{c}" for c in _LIANBAN_STOCK_COLS)
+    with _write_lock:
+        try:
+            _conn().executemany(
+                f"INSERT INTO lianban_stocks({cols}) VALUES({placeholders}) "
+                f"ON CONFLICT(date, code) DO UPDATE SET {update}",
+                tuples,
+            )
+        except Exception as exc:
+            logger.warning(f"db_cache.lianban_stocks_upsert({d}) failed: {exc}")
+            return 0
+    return len(tuples)
+
+
+def lianban_stocks_load(date: str) -> list[dict]:
+    """某日涨停池快照(连板数降序、封单降序); concepts 已反序列化为 list。"""
+    d = str(date or "")[:10]
+    try:
+        rows = _conn().execute(
+            f"SELECT date, code, {','.join(_LIANBAN_STOCK_COLS)} "
+            "FROM lianban_stocks WHERE date=? "
+            "ORDER BY lianban DESC, fund DESC, amount DESC",
+            (d,),
+        ).fetchall()
+    except Exception as exc:
+        logger.debug(f"db_cache.lianban_stocks_load({d!r}) failed: {exc}")
+        return []
+    out = []
+    for r in rows:
+        d2 = dict(r)
+        try:
+            d2["concepts"] = json.loads(d2.get("concepts") or "[]")
+        except Exception:
+            d2["concepts"] = []
+        out.append(d2)
+    return out
+
+
+def lianban_stocks_codes(date: str) -> dict[str, int]:
+    """某日 {code: lianban}, 晋级率分子分母用。"""
+    d = str(date or "")[:10]
+    try:
+        rows = _conn().execute(
+            "SELECT code, lianban FROM lianban_stocks WHERE date=?", (d,)
+        ).fetchall()
+    except Exception as exc:
+        logger.debug(f"db_cache.lianban_stocks_codes({d!r}) failed: {exc}")
+        return {}
+    return {r["code"]: int(r["lianban"] or 1) for r in rows}
+
+
+def lianban_zhaban_upsert(date: str, rows: list[dict]) -> int:
+    """Upsert 某日炸板池明细。"""
+    d = str(date or "")[:10]
+    if not d:
+        return 0
+    tuples = []
+    for r in rows or []:
+        code = str(r.get("code") or "").strip().zfill(6)
+        if not code:
+            continue
+        tuples.append((
+            d, code, r.get("name"), r.get("industry"), r.get("change_pct"),
+        ))
+    if not tuples:
+        return 0
+    with _write_lock:
+        try:
+            _conn().executemany(
+                "INSERT INTO lianban_zhaban(date, code, name, industry, change_pct) "
+                "VALUES(?,?,?,?,?) ON CONFLICT(date, code) DO UPDATE SET "
+                "name=excluded.name, industry=excluded.industry, "
+                "change_pct=excluded.change_pct",
+                tuples,
+            )
+        except Exception as exc:
+            logger.warning(f"db_cache.lianban_zhaban_upsert({d}) failed: {exc}")
+            return 0
+    return len(tuples)
+
+
+def lianban_zhaban_load(date: str) -> list[dict]:
+    """某日炸板池明细(展示用)。"""
+    d = str(date or "")[:10]
+    try:
+        rows = _conn().execute(
+            "SELECT date, code, name, industry, change_pct "
+            "FROM lianban_zhaban WHERE date=? ORDER BY change_pct DESC",
+            (d,),
+        ).fetchall()
+    except Exception as exc:
+        logger.debug(f"db_cache.lianban_zhaban_load({d!r}) failed: {exc}")
+        return []
+    return [dict(r) for r in rows]
+
+
+def lianban_sentiment_upsert(row: dict) -> int:
+    """Upsert 一日情绪汇总。ladder_counts/promotion 传 dict/list 自动序列化。"""
+    d = str(row.get("date") or "")[:10]
+    if not d:
+        return 0
+    lc = row.get("ladder_counts")
+    promo = row.get("promotion")
+    if isinstance(lc, (dict, list)):
+        lc = json.dumps(lc, ensure_ascii=False)
+    if isinstance(promo, (dict, list)):
+        promo = json.dumps(promo, ensure_ascii=False)
+    with _write_lock:
+        try:
+            _conn().execute(
+                "INSERT INTO lianban_sentiment(date, zt_count, dt_count, zb_count, "
+                "seal_rate, top_height, lb_count, ladder_counts, promotion, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(date) DO UPDATE SET "
+                "zt_count=excluded.zt_count, dt_count=excluded.dt_count, "
+                "zb_count=excluded.zb_count, seal_rate=excluded.seal_rate, "
+                "top_height=excluded.top_height, lb_count=excluded.lb_count, "
+                "ladder_counts=excluded.ladder_counts, promotion=excluded.promotion, "
+                "updated_at=excluded.updated_at",
+                (d, row.get("zt_count"), row.get("dt_count"), row.get("zb_count"),
+                 row.get("seal_rate"), row.get("top_height"), row.get("lb_count"),
+                 lc, promo, row.get("updated_at") or datetime.now().isoformat(timespec="seconds")),
+            )
+        except Exception as exc:
+            logger.warning(f"db_cache.lianban_sentiment_upsert({d}) failed: {exc}")
+            return 0
+    return 1
+
+
+def _lianban_sentiment_row(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    for k in ("ladder_counts", "promotion"):
+        try:
+            d[k] = json.loads(d.get(k)) if d.get(k) else ([] if k == "promotion" else {})
+        except Exception:
+            d[k] = [] if k == "promotion" else {}
+    return d
+
+
+def lianban_sentiment_load(date: str) -> dict | None:
+    """某日情绪汇总; 无则 None。"""
+    d = str(date or "")[:10]
+    try:
+        row = _conn().execute(
+            "SELECT * FROM lianban_sentiment WHERE date=?", (d,)
+        ).fetchone()
+    except Exception as exc:
+        logger.debug(f"db_cache.lianban_sentiment_load({d!r}) failed: {exc}")
+        return None
+    return _lianban_sentiment_row(row) if row else None
+
+
+def lianban_sentiment_range(days: int = 30, end: str | None = None) -> list[dict]:
+    """近 N 日情绪汇总(oldest->newest), 曲线端点用。"""
+    sql = "SELECT * FROM lianban_sentiment"
+    params: list = []
+    if end:
+        sql += " WHERE date<=?"
+        params.append(str(end)[:10])
+    sql += " ORDER BY date DESC LIMIT ?"
+    params.append(max(1, int(days or 30)))
+    try:
+        rows = _conn().execute(sql, params).fetchall()
+    except Exception as exc:
+        logger.debug(f"db_cache.lianban_sentiment_range failed: {exc}")
+        return []
+    return [_lianban_sentiment_row(r) for r in reversed(rows)]
+
+
+def lianban_dates(limit: int = 90) -> list[str]:
+    """已落库的交易日列表(newest->oldest), 回填门控 + 前端日期选择。"""
+    try:
+        rows = _conn().execute(
+            "SELECT DISTINCT date FROM lianban_stocks ORDER BY date DESC LIMIT ?",
+            (max(1, int(limit or 90)),),
+        ).fetchall()
+    except Exception as exc:
+        logger.debug(f"db_cache.lianban_dates failed: {exc}")
+        return []
+    return [r["date"] for r in rows]
 
 
 # Kick off the migration at import time (one shot; idempotent on re-runs).

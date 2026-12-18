@@ -16,7 +16,7 @@ def _bar(date, o, h, l, c, v=1000):
 
 def _levels_pred(target, stop, date="20240101"):
     # pick_strategy 非 momentum，走 _settle_levels_core（止盈/止损/固定窗口）
-    return {"date": date, "pick_strategy": "pring", "target_price": target, "stop_price": stop}
+    return {"date": date, "pick_strategy": "ultra", "target_price": target, "stop_price": stop}
 
 
 def test_hit_target_first():
@@ -157,3 +157,103 @@ def test_horizon_and_window_metrics():
     assert r["horizon_returns"]["3"] == pytest.approx(12.0)
     # h=30 越界 → None
     assert r["horizon_returns"]["30"] is None
+
+
+# ── get_strategy_winrate 多周期面板（实时/昨日/3·7·30 滚动）─────────────
+# 依赖 _db 读 predictions/quotes，用 monkeypatch 替换；_dt.date.today 固定。
+
+import datetime as _dt
+from quantforge.prediction import tracker as _tk
+
+
+def _mock_db(monkeypatch, preds, quotes, today_iso):
+    """把 tracker 的 _db 读操作与 today() 桩成纯内存，避免触达真实库/文件。"""
+    monkeypatch.setattr(_tk, "_migrate_legacy_once", lambda: None)
+    monkeypatch.setattr(_tk._db, "predictions_all", lambda: preds)
+    monkeypatch.setattr(_tk._db, "quote_get_many", lambda codes: quotes)
+    y, m, d = today_iso.split("-")
+
+    class _FakeDate(_dt.date):
+        @classmethod
+        def today(cls):
+            return _dt.date(int(y), int(m), int(d))
+
+    monkeypatch.setattr(_tk._dt, "date", _FakeDate)
+
+
+def test_strategy_winrate_realtime(monkeypatch):
+    # 今日推荐 开盘价->现价：一只 +10%、一只 -10% -> 胜率 50%、均收益 0
+    today = "2024-01-10"
+    preds = [
+        {"id": "p1", "date": today, "code": "000001", "pick_strategy": "ultra"},
+        {"id": "p2", "date": today, "code": "000002", "pick_strategy": "ultra"},
+    ]
+    quotes = {"000001": {"open": 10.0, "price": 11.0},
+              "000002": {"open": 10.0, "price": 9.0}}
+    _mock_db(monkeypatch, preds, quotes, today)
+    r = _tk.PredictionTracker.get_strategy_winrate()
+    rt = r["horizons"][0]
+    assert rt["key"] == "realtime"
+    assert rt["evaluated"] == 2
+    assert rt["win"] == 1 and rt["loss"] == 1
+    assert rt["win_rate"] == 50.0
+    assert rt["avg_change"] == pytest.approx(0.0)
+
+
+def test_strategy_winrate_yesterday(monkeypatch):
+    # 昨日(最近过去推荐日)那批 entry_price->现价；今日票不计入昨日
+    today = "2024-01-10"
+    yest = "2024-01-09"
+    preds = [
+        {"id": "p1", "date": yest, "code": "000001", "entry_price": 10.0, "pick_strategy": "ultra"},
+        {"id": "p2", "date": yest, "code": "000002", "entry_price": 10.0, "pick_strategy": "ultra"},
+        {"id": "p3", "date": today, "code": "000003", "pick_strategy": "ultra"},
+    ]
+    quotes = {"000001": {"price": 12.0},   # +20%
+              "000002": {"price": 9.0},    # -10%
+              "000003": {"open": 5.0, "price": 5.0}}
+    _mock_db(monkeypatch, preds, quotes, today)
+    r = _tk.PredictionTracker.get_strategy_winrate()
+    yd = next(h for h in r["horizons"] if h["key"] == "yesterday")
+    assert yd["date"] == yest
+    assert yd["evaluated"] == 2
+    assert yd["win"] == 1 and yd["loss"] == 1
+    assert yd["win_rate"] == 50.0
+    assert yd["avg_change"] == pytest.approx(5.0)  # (20 + -10) / 2
+
+
+def test_strategy_winrate_horizons_rolling_includes_unverified(monkeypatch):
+    # 滚动统计：未 verified 但 horizon_returns[N] 有值的样本也要计入 N 日面板
+    today = "2024-01-10"
+    preds = [
+        {"id": "a", "date": "2024-01-05", "code": "A", "pick_strategy": "ultra",
+         "verified": False, "horizon_returns": {"3": 5.0, "7": None, "30": None}},
+        {"id": "b", "date": "2023-12-01", "code": "B", "pick_strategy": "ultra",
+         "verified": True, "horizon_returns": {"3": -3.0, "7": 8.0, "30": 20.0}},
+    ]
+    _mock_db(monkeypatch, preds, {}, today)
+    r = _tk.PredictionTracker.get_strategy_winrate()
+    h3 = next(h for h in r["horizons"] if h["key"] == "3")
+    assert h3["evaluated"] == 2          # 含未 verified 的 a
+    assert h3["win"] == 1 and h3["loss"] == 1
+    assert h3["win_rate"] == 50.0
+    h7 = next(h for h in r["horizons"] if h["key"] == "7")
+    assert h7["evaluated"] == 1          # a 的 7 日为 None，仅 b 计入
+    assert h7["win"] == 1 and h7["win_rate"] == 100.0
+
+
+def test_strategy_winrate_neutral_excluded(monkeypatch):
+    # 持平(收益=0)不计入分母：win_rate = win / (win + loss)
+    today = "2024-01-10"
+    preds = [
+        {"id": "a", "date": "2024-01-05", "code": "A", "pick_strategy": "ultra",
+         "horizon_returns": {"3": 0.0}},
+        {"id": "b", "date": "2024-01-05", "code": "B", "pick_strategy": "ultra",
+         "horizon_returns": {"3": 5.0}},
+    ]
+    _mock_db(monkeypatch, preds, {}, today)
+    r = _tk.PredictionTracker.get_strategy_winrate()
+    h3 = next(h for h in r["horizons"] if h["key"] == "3")
+    assert h3["evaluated"] == 2
+    assert h3["win"] == 1 and h3["loss"] == 0 and h3["neutral"] == 1
+    assert h3["win_rate"] == 100.0       # 1 / (1 + 0)

@@ -85,15 +85,26 @@ async def admin_overview(_: dict = Depends(get_admin_user)):
 
 @router.get("/users")
 async def admin_users(_: dict = Depends(get_admin_user)):
-    """所有用户 + 每个账号的自选数与 token 用量。"""
+    """所有用户 + 每个账号的自选数与 token 用量。
+
+    活跃列的 ``last_seen`` = 功能日志(activity_log) ∪ 心跳(online_sessions) 的较新者：
+    心跳前端 30s 一次、关页即停，比只在触发功能时才记的功能日志更接近真实的
+    「最晚在线时间」；``today_last_seen`` 仅在它是今天时给出（供前端「今日活跃 · HH:MM」）。
+    """
     users = list_users_public()
     tok = _user_token_map()
     seen = db_cache.activity_user_last_seen()
+    sess = db_cache.online_sessions_all()
+    today = datetime.now().strftime("%Y-%m-%d")
     out = []
     for u in users:
         wl = db_cache.get_watchlist(u["id"])
         usage = tok.get(u["username"], {})
         act = seen.get(u["username"], {})
+        s = sess.get(u["username"], {})
+        # 功能日志与心跳取较新者（ISO 字符串可直接比字典序）
+        last_seen = max(act.get("last_seen") or "", s.get("last_seen") or "") or None
+        today_last = last_seen if (last_seen or "")[:10] == today else None
         out.append({
             **u,
             "watchlist_count": len(wl),
@@ -104,11 +115,12 @@ async def admin_users(_: dict = Depends(get_admin_user)):
                 "cost_usd":      round(usage.get("cost_usd", 0.0), 6),
             },
             "activity": {
-                "last_seen":    act.get("last_seen"),
-                "active_today": act.get("active_today", False),
-                "days_7":       act.get("days_7", 0),
-                "days_30":      act.get("days_30", 0),
-                "events_30":    act.get("events_30", 0),
+                "last_seen":       last_seen,
+                "active_today":    today_last is not None,
+                "today_last_seen": today_last,
+                "days_7":          act.get("days_7", 0),
+                "days_30":         act.get("days_30", 0),
+                "events_30":       act.get("events_30", 0),
             },
         })
     # 最近活跃的排前面（无活跃记录的沉到底），方便运营一眼看到活跃账号
@@ -432,11 +444,23 @@ def _daily_payload(R) -> dict:
     kws = R._get_daily_keywords()
     extra_slugs = {R._slug(k) for k in R._get_daily_extra_keywords()}
     excluded = R._get_daily_excluded()
+    queued_slugs = {it.get("slug") for it in R._get_queue()}   # 一次性算好，避免逐个查库
+    items, summary = [], {"done": 0, "running": 0, "queued": 0, "failed": 0, "pending": 0}
+    for kw in kws:
+        st = R._daily_keyword_status(kw, queued_slugs=queued_slugs)
+        summary[st] = summary.get(st, 0) + 1
+        items.append({"keyword": kw, "slug": R._slug(kw),
+                      "manual": R._slug(kw) in extra_slugs, "status": st})
     return {
-        "keywords": [{"keyword": kw, "slug": R._slug(kw),
-                      "manual": R._slug(kw) in extra_slugs} for kw in kws],
+        "keywords": items,
         "count": len(kws),
         "excluded_count": len(excluded),
+        "start_hour": R._DAILY_START_HOUR,       # 每天起跑整点（默认 2 点）
+        "today_done": summary["done"],
+        "today_running": summary["running"],
+        "today_queued": summary["queued"],
+        "today_failed": summary["failed"],
+        "today_pending": summary["pending"],
     }
 
 
@@ -515,7 +539,7 @@ async def admin_ai_picks_refresh(
 ):
     """管理员手动重跑 AI 荐股（后台执行）。默认 force=true 强制重生成当前时段。
 
-    ``strategy`` 指定荐股策略（momentum / pring / ultra / probe，全部可重跑），
+    ``strategy`` 指定荐股策略（momentum / ultra / probe，全部可重跑），
     转交底层按策略维度生成与缓存（ultra/probe 为纯规则、不走 AI）。
     """
     from quantforge.api.routes import ai_picks as P

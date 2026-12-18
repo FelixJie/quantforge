@@ -8,9 +8,10 @@ export function useAiPicks() {
   // 可重跑的全部策略（从后端动态拉取，兜底内置四种，新增策略后台自动出现）
   const strategies = ref([
     { key: 'momentum', label: '动能买点' },
-    { key: 'pring', label: '普林格KST周期' },
     { key: 'ultra', label: '超短量价' },
     { key: 'probe', label: '试盘点' },
+    { key: 'dip', label: '大跌抄底' },
+    { key: 'ambush', label: '低吸埋伏' },
   ])
   const history = ref([])
   const busy = ref(false)

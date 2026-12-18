@@ -92,7 +92,7 @@ def _eastmoney_reports(code: str, max_pages: int = 10, page_size: int = 100,
             "p": str(page), "pageNum": str(page), "pageNumber": str(page),
         }
         try:
-            r = session.get(REPORT_API, params=params, timeout=30)
+            r = session.get(REPORT_API, params=params, timeout=15)
             d = r.json()
             rows = d.get("data") or []
             if not rows:
@@ -171,7 +171,7 @@ def _fetch_all_reports_pages(qtype: str, begin_time: str, end_time: str = "2030-
         rows = None
         for attempt in range(2):
             try:
-                r = session.get(REPORT_API, params=params, timeout=40)
+                r = session.get(REPORT_API, params=params, timeout=15)
                 d = r.json()
                 rows = d.get("data") or []
                 total_pages = min(total_pages, d.get("TotalPage", max_pages) or max_pages)
@@ -364,7 +364,7 @@ def _eastmoney_reports_by_industry(industry_codes: list[str], qtype: str = "1",
                 "pageNo": str(page), "qType": qtype,
             }
             try:
-                r = session.get(REPORT_API, params=params, timeout=30)
+                r = session.get(REPORT_API, params=params, timeout=15)
                 d = r.json()
                 rows = d.get("data") or []
                 if not rows:
@@ -401,7 +401,7 @@ def _eastmoney_industry_reports(terms, max_pages: int = 8, page_size: int = 100,
             "pageNo": str(page), "qType": "1",
         }
         try:
-            r = session.get(REPORT_API, params=params, timeout=30)
+            r = session.get(REPORT_API, params=params, timeout=15)
             rows = r.json().get("data") or []
             if not rows:
                 break
@@ -606,14 +606,16 @@ def _loads_lenient(text: str):
 
 async def _chat_json(system: str, user: str, max_tokens: int, caller: str, retries: int = 2,
                      provider: str | None = None, timeout: float | None = None,
-                     patient: bool = False, cancel_cb=None, on_wait=None):
+                     patient: bool = False, cancel_cb=None, on_wait=None,
+                     disable_reasoning: bool = False):
     """调用 AI 并解析 JSON；解析失败时重试（附加"只输出合法 JSON"的提示）。
 
-    ``provider`` 可指定本次调用的主 provider（如 "claude-code" 走本地 Opus 4.8），
-    不可用时 chat() 会自动跌回 HTTP 链。
+    ``provider`` 可指定本次调用的主 provider（如 "glm5.2"）；未知/不可用时 chat() 自动回退全局链。
     ``timeout`` 覆盖单次调用超时（秒）；REDUCE 等大上下文调用应传更宽松的值。
     ``patient``/``cancel_cb``/``on_wait`` 透传给 chat()：开「耐心重试」让 429 限流不中断
     流程（REDUCE 等长任务用），长等待期间可取消并刷新心跳。
+    ``disable_reasoning`` 透传给 chat()：推理模型(GLM-5.2)小预算选股调用传 True 关思考，
+    避免思考吃光 max_tokens 致正文空。非推理 provider 忽略。
     """
     from quantforge.api.ai_client import chat
     last_err = None
@@ -622,9 +624,21 @@ async def _chat_json(system: str, user: str, max_tokens: int, caller: str, retri
             user + "\n\n注意：上次输出不是合法 JSON。请只输出**严格合法**的 JSON，"
                    "确保所有字符串闭合、对象/数组括号配对、键值之间有逗号。")
         try:
-            txt = await chat(system=system, user=u, max_tokens=max_tokens, caller=caller,
-                             provider=provider, timeout=timeout,
-                             patient=patient, cancel_cb=cancel_cb, on_wait=on_wait)
+            _coro = chat(system=system, user=u, max_tokens=max_tokens, caller=caller,
+                         provider=provider, timeout=timeout,
+                         patient=patient, cancel_cb=cancel_cb, on_wait=on_wait,
+                         disable_reasoning=disable_reasoning)
+            if patient:
+                # 耐心重试(REDUCE 等长任务)靠 chat 内部退避 + cancel_cb 自管，不包 wait_for，
+                # 否则会截断其长限流退避窗口。
+                txt = await _coro
+            else:
+                # 硬超时兜底：SDK 的 timeout 偶发不生效(连接挂起/对端不响应 read)，曾导致
+                # seed 调用静默挂起、worker 卡死变僵尸(_RUNNING_TASKS 残留 running，前端无限
+                # 轮询)。wait_for 到点强制 cancel，让 except 捕获走重试/兜底，不再无限等。
+                # 比 SDK timeout 多 30s，正常情况 SDK 先返回、wait_for 不触发。
+                _hard = float(timeout or os.getenv("QF_LLM_TIMEOUT") or 90) + 30
+                txt = await asyncio.wait_for(_coro, timeout=_hard)
             return _loads_lenient(txt)
         except Exception as e:
             last_err = e

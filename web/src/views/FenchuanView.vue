@@ -15,7 +15,7 @@
             更新 {{ fmtTime(status.updated_at) }}
           </span>
           <span class="pill" :class="status.enabled ? 'ok' : 'muted'">
-            {{ status.enabled ? '整点每小时' : '已暂停' }}
+            {{ status.enabled ? '每 5 分钟' : '已暂停' }}
           </span>
         </div>
         <input
@@ -71,7 +71,7 @@
           </div>
           <label class="switch-label">
             <input type="checkbox" v-model="form.enabled" />
-            启用整点每小时自动抓取
+            启用每 5 分钟自动抓取
           </label>
         </div>
         <div class="settings-actions">
@@ -558,5 +558,13 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
 @media (max-width: 768px) {
   .fc-view { padding: 12px; }
+  /* 帖子底部统计条窄屏换行，避免原帖链接被挤出 */
+  .post-foot { flex-wrap: wrap; }
+  /* 设置行窄屏收紧间距，与 Blog 对齐 */
+  .settings-row.inline { gap: 14px; }
+}
+/* 很窄屏幕下三图降为两列，避免每格过小 */
+@media (max-width: 480px) {
+  .post-images.n-3 { grid-template-columns: repeat(2, 1fr); }
 }
 </style>

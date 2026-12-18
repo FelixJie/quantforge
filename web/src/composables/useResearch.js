@@ -1,12 +1,14 @@
 // 后台「产业链研报精读」逻辑：启动分析、轮询进度、每日定时关键词清单、已生成报告增删查。
 // 从 AdminView 抽出，让视图只管渲染。
-import { ref, onUnmounted } from 'vue'
+import { ref, computed, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import axios from 'axios'
 import { startTracking, requestOpen } from '../stores/research'
+import { useDialog } from './useDialog'
 
 export function useResearch() {
   const router = useRouter()
+  const { confirm } = useDialog()   // 自定义确认弹窗（替代浏览器原生 confirm）
 
   const keyword = ref('')          // 单关键词输入框（兼容旧用法 / 关键词录入框）
   const name = ref('')             // 命名主题：分析名称（可选）
@@ -19,11 +21,18 @@ export function useResearch() {
   const queue = ref([])            // 等待队列 [{ slug, keyword, position, enqueued_at }]
   const reports = ref([])
   const maxConcurrent = ref(3)     // 并行上限（由后端 jobs 接口同步）
-  const dailyKeywords = ref([])    // 每日定时清单 [{ keyword, slug, manual }]（默认含全部历史报告）
+  const dailyKeywords = ref([])    // 每日定时清单 [{ keyword, slug, manual, status }]（默认含全部历史报告）
   const excludedCount = ref(0)     // 已移除（排除）项数量
+  const dailyStartHour = ref(0)    // 每天起跑整点（后端 QF_RESEARCH_START_HOUR）
+  const dailyToday = ref({ done: 0, running: 0, queued: 0, failed: 0, pending: 0 })  // 今日进度汇总
   const newDaily = ref('')
   const dailyBusy = ref(false)
   const cancelling = ref({})       // slug -> true：已点过中断，等服务端落终态
+  // 每日清单展示：状态筛选 + 关键词搜索 + 超量折叠（关键词多了不再一屏铺满）
+  const DAILY_FOLD_THRESHOLD = 24  // 超过此数默认折叠，点「展开」看全部
+  const dailyFilter = ref('all')   // all / pending / running / queued / done / failed / manual
+  const dailySearch = ref('')
+  const dailyExpanded = ref(false)
   let timer = null
 
   async function loadJobs() {
@@ -44,6 +53,12 @@ export function useResearch() {
   function applyDailyData(data) {
     dailyKeywords.value = data.keywords || []
     excludedCount.value = data.excluded_count || 0
+    if (data.start_hour != null) dailyStartHour.value = data.start_hour
+    dailyToday.value = {
+      done: data.today_done || 0, running: data.today_running || 0,
+      queued: data.today_queued || 0, failed: data.today_failed || 0,
+      pending: data.today_pending || 0,
+    }
   }
 
   async function loadDailyKeywords() {
@@ -75,10 +90,44 @@ export function useResearch() {
     return dailyKeywords.value.some(k => k.slug === slug)
   }
 
+  // 各状态计数（全量总览，不随筛选/搜索变化）-- 筛选 chips 上的数字
+  const dailyStatusCounts = computed(() => {
+    const c = { all: dailyKeywords.value.length, pending: 0, running: 0, queued: 0, done: 0, failed: 0, manual: 0 }
+    for (const k of dailyKeywords.value) {
+      const st = k.status || 'pending'
+      c[st] = (c[st] || 0) + 1
+      if (k.manual) c.manual += 1
+    }
+    return c
+  })
+
+  // 按当前筛选 + 搜索过滤后的清单
+  const filteredDailyKeywords = computed(() => {
+    const f = dailyFilter.value
+    const q = dailySearch.value.trim().toLowerCase()
+    return dailyKeywords.value.filter(k => {
+      if (f === 'manual') { if (!k.manual) return false }
+      else if (f !== 'all') { if ((k.status || 'pending') !== f) return false }
+      if (q && !(k.keyword || '').toLowerCase().includes(q)) return false
+      return true
+    })
+  })
+
+  const dailyFolded = computed(() => !dailyExpanded.value && filteredDailyKeywords.value.length > DAILY_FOLD_THRESHOLD)
+  const visibleDailyKeywords = computed(() => {
+    const list = filteredDailyKeywords.value
+    return dailyFolded.value ? list.slice(0, DAILY_FOLD_THRESHOLD) : list
+  })
+
+  function setDailyFilter(f) {
+    dailyFilter.value = f
+    dailyExpanded.value = false   // 切筛选时重置折叠态
+  }
+
   // 一键纳入全部历史：清空「已移除」集合，让所有已生成报告主题重新进入每日定时
   async function includeAllDaily() {
     if (dailyBusy.value) return
-    if (excludedCount.value && !confirm(`恢复之前移除的 ${excludedCount.value} 个主题，并把全部历史报告纳入每日定时？`)) return
+    if (excludedCount.value && !await confirm(`恢复之前移除的 ${excludedCount.value} 个主题，并把全部历史报告纳入每日定时？`)) return
     dailyBusy.value = true
     try {
       const { data } = await axios.post('/api/admin/research/daily-keywords/include-all')
@@ -94,7 +143,7 @@ export function useResearch() {
   }
 
   async function removeDailyKeyword(k) {
-    if (!confirm(`将「${k.keyword}」移出每日定时？移出后即使有报告也不再自动重跑（可用「一键纳入全部历史」恢复）。`)) return
+    if (!await confirm(`将「${k.keyword}」移出每日定时？移出后即使有报告也不再自动重跑（可用「一键纳入全部历史」恢复）。`)) return
     try {
       const { data } = await axios.delete(`/api/admin/research/daily-keywords/${encodeURIComponent(k.keyword)}`)
       applyDailyData(data)
@@ -123,7 +172,7 @@ export function useResearch() {
 
   function ensurePoll() {
     if (timer) return
-    timer = setInterval(() => { if (!document.hidden) loadJobs() }, 3000)
+    timer = setInterval(() => { if (!document.hidden) { loadJobs(); loadDailyKeywords() } }, 3000)
   }
   function stopPoll() {
     if (timer) { clearInterval(timer); timer = null }
@@ -184,7 +233,7 @@ export function useResearch() {
     const tip = already
       ? `「${job.keyword}」迟迟没停下？强制结束会立即清掉该任务（已生成报告不受影响）。`
       : `确定中断「${job.keyword}」的分析？已采集/已精读的部分会保留，本轮不再生成新报告。`
-    if (!confirm(tip)) return
+    if (!await confirm(tip)) return
     cancelling.value = { ...cancelling.value, [job.slug]: true }
     try {
       await axios.post(`/api/admin/research/cancel/${encodeURIComponent(job.slug)}`,
@@ -198,7 +247,7 @@ export function useResearch() {
   }
 
   async function dequeue(item) {
-    if (!confirm(`将「${item.keyword}」移出等待队列？`)) return
+    if (!await confirm(`将「${item.keyword}」移出等待队列？`)) return
     try {
       await axios.delete(`/api/admin/research/queue/${encodeURIComponent(item.slug)}`)
       await loadJobs()
@@ -249,8 +298,38 @@ export function useResearch() {
     }
   }
 
+  // 重跑一份已生成报告：用其原始关键词清单（含命名多关键词主题）重新启动分析，
+  // 完成后覆盖更新该 slug 的报告。read_limit=0 精读全部。
+  async function rerunReport(r) {
+    const kws = (r.keywords && r.keywords.length) ? r.keywords : [r.keyword || r.display_name].filter(Boolean)
+    const display = r.display_name || r.keyword || ''
+    if (!kws.length) return
+    if (!await confirm(`重跑「${display}」的产业链分析？将重新检索精读并覆盖现有报告。`)) return
+    try {
+      const { data } = await axios.post('/api/admin/research/analyze', null, {
+        params: { name: display, keywords: kws.join(','), read_limit: 0 },
+      })
+      if (data.status === 'started') {
+        msg.value = `已重新启动「${display}」的分析`
+        msgType.value = 'ok'
+        startTracking(data.slug, display)
+        ensurePoll()
+      } else if (data.status === 'queued' || data.status === 'already_queued') {
+        msg.value = data.message || '已加入排队队列'
+        msgType.value = 'ok'
+      } else {
+        msg.value = data.message || '无法启动'
+        msgType.value = 'err'
+      }
+      await loadJobs()
+    } catch (e) {
+      msg.value = '重跑失败：' + (e.response?.data?.detail || e.message)
+      msgType.value = 'err'
+    }
+  }
+
   async function deleteReport(r) {
-    if (!confirm(`确定删除「${r.display_name || r.keyword}」的分析报告？`)) return
+    if (!await confirm(`确定删除「${r.display_name || r.keyword}」的分析报告？`)) return
     try {
       await axios.delete(`/api/admin/research/jobs/${r.slug}`)
       await loadJobs()
@@ -270,9 +349,10 @@ export function useResearch() {
 
   return {
     keyword, name, kwList, limit, busy, msg, msgType, running, queue, reports, maxConcurrent,
-    dailyKeywords, excludedCount, newDaily, dailyBusy, cancelling,
+    dailyKeywords, excludedCount, dailyStartHour, dailyToday, newDaily, dailyBusy, cancelling,
+    dailyFilter, dailySearch, dailyExpanded, dailyStatusCounts, filteredDailyKeywords, dailyFolded, visibleDailyKeywords, setDailyFilter, dailyFoldThreshold: DAILY_FOLD_THRESHOLD,
     init, loadJobs, addKeyword, removeKeyword, addDailyKeyword, isDailyKeyword, removeDailyKeyword,
     includeAllDaily, toggleDailyForReport,
-    start, viewReport, deleteReport, retryReport, cancel, dequeue, moveQueue,
+    start, viewReport, deleteReport, retryReport, rerunReport, cancel, dequeue, moveQueue,
   }
 }

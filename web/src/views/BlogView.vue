@@ -59,10 +59,21 @@
       >{{ c.name }} <span class="cat-count">{{ c.count }}</span></button>
     </div>
 
+    <!-- 未授权提示：扫码或粘贴 token 前无法抓取新帖 -->
+    <div v-if="!status.cookie_set" class="error-banner">
+      ⚠️ 机构荐股未授权，需微信扫码登录知识星球。
+      <a @click.prevent="goXingqiuAuth" style="color:var(--accent,#2563eb);cursor:pointer;text-decoration:underline">去管理后台「星球授权」扫码</a>
+      （或在下方「设置」里粘贴 token）
+    </div>
+
     <!-- 上次抓取错误提示 -->
     <div v-if="status.last_run && status.last_run.ok === false && status.last_run.error"
          class="error-banner">
       ⚠️ 上次抓取失败：{{ status.last_run.error }}
+      <span v-if="String(status.last_run.error).includes('401')" class="banner-hint">
+        ——在「设置」里粘贴新 token，或
+        <a @click.prevent="goXingqiuAuth" style="color:var(--accent,#2563eb);cursor:pointer;text-decoration:underline">去管理后台「星球授权」扫码</a>。
+      </span>
     </div>
 
     <!-- ══ 设置面板 ══════════════════════════════════════════ -->
@@ -78,11 +89,42 @@
             启用整点每小时自动抓取
           </label>
         </div>
+        <!-- 扫码授权（推荐）：后端 headless 浏览器生成微信二维码转发到此，扫码后
+             token 自动落库。接口是管理员权限，非管理员不显示此行。 -->
+        <div v-if="auth.isAdmin" class="settings-row">
+          <label>扫码授权（推荐） <span class="muted">（凭证每月过期，扫码自动续期）</span></label>
+          <div class="qr-row">
+            <div v-if="xqQr" class="qr-box">
+              <img :src="xqQr" alt="微信扫码登录" :class="{ dim: xqState === 'expired' }" />
+              <div v-if="xqState === 'expired'" class="qr-mask">二维码已失效<br />点右侧「重新获取」</div>
+              <div v-else-if="xqState === 'done'" class="qr-mask done">✅ 授权成功</div>
+              <div v-else-if="xqPhase === 'scanned'" class="qr-mask scanned">已扫描<br />请在手机上确认</div>
+            </div>
+            <div v-else class="qr-placeholder">
+              {{ xqLoading ? '二维码生成中…' : '点右侧「获取二维码」，用微信扫码授权' }}
+            </div>
+            <button class="btn" :disabled="xqLoading"
+                    @click="xqStartQr">{{ xqQr && xqState === 'pending' ? '重新获取' : '获取二维码' }}</button>
+            <button v-if="xqState === 'pending'" class="btn ghost" @click="xqCancelQr">取消</button>
+          </div>
+          <p v-if="xqMsg" class="config-msg" :class="xqMsgType">{{ xqMsg }}</p>
+        </div>
+        <!-- zsxq 凭证：401 过期时在此粘贴新 token。留空保存=不改动现有凭证。 -->
+        <div class="settings-row">
+          <label>zsxq 凭证 <span class="muted">（token 过期 401 时粘贴新的；可只粘 token 值）</span></label>
+          <div class="cookie-row">
+            <input v-model="form.cookie" class="text-input cookie-input" type="password"
+                   :placeholder="status.cookie_set ? '已设凭证（粘贴新值即覆盖）' : '粘贴 zsxq_access_token 值或整段 cookie'" />
+            <span class="cred-pill" :class="status.cookie_set ? 'ok' : 'warn'">
+              {{ status.cookie_set ? '凭证已设' : '未设凭证' }}
+            </span>
+          </div>
+        </div>
         <div class="settings-actions">
           <button class="btn" @click="saveConfig" :disabled="savingConfig">
             {{ savingConfig ? '保存中…' : '保存配置' }}
           </button>
-          <span v-if="configMsg" class="config-msg">{{ configMsg }}</span>
+          <span v-if="configMsg" class="config-msg" :class="configMsgType">{{ configMsg }}</span>
         </div>
       </div>
     </transition>
@@ -96,7 +138,9 @@
 
     <div v-else class="post-list">
       <article v-for="p in posts" :key="p.post_id" class="post-card expanded"
-               :ref="(el) => observeCard(el, p.post_id)">
+               :class="{ focused: String(p.post_id) === focusPostId }"
+               :ref="(el) => observeCard(el, p.post_id)"
+               :data-post-id="p.post_id">
         <header class="post-head">
           <div class="post-meta">
             <span class="post-author">{{ p.author || '匿名' }}</span>
@@ -173,13 +217,31 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import InstitutionWinrate from '../components/InstitutionWinrate.vue'
+import { useXingqiu } from '../composables/useXingqiu'
+import { useAuthStore } from '../stores/auth'
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
+
+// 扫码授权（仅管理员；/qr/* 接口是管理员权限）
+const {
+  qr: xqQr, state: xqState, phase: xqPhase, loadingQr: xqLoading,
+  msg: xqMsg, msgType: xqMsgType, startQr: xqStartQr, cancelQr: xqCancelQr,
+} = useXingqiu()
+
+// 旧版跳 /admin?tab=xingqiu 是死链（管理后台并无此 tab）——改为就地展开设置面板
+// 并滚动到扫码区，凭证粘贴入口也在那里。
+async function goXingqiuAuth() {
+  showSettings.value = true
+  await nextTick()
+  document.querySelector('.settings-panel .qr-box, .settings-panel .qr-row')
+    ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
 
 // 视图切换：帖子列表 / 机构胜率榜
 const viewTab = ref(route.query.tab === 'winrate' ? 'winrate' : 'posts')
@@ -189,7 +251,9 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = 20
 const loading = ref(false)
-const search = ref('')
+const search = ref(String(route.query.q || ''))
+// 从个股详情页「相关调研纪要」深链跳来时需高亮/滚动到的帖子
+const focusPostId = ref(String(route.query.post || ''))
 
 // 分类（按作者聚合，如 芒种/小满）
 const categories = ref([])
@@ -217,9 +281,11 @@ const status = reactive({
 })
 
 const showSettings = ref(false)
-const form = reactive({ group_id: '', enabled: true })
+// cookie 仅作「粘贴新值」用：服务端只回 cookie_set，不回明文，故不回填，保存后清空。
+const form = reactive({ group_id: '', enabled: true, cookie: '' })
 const savingConfig = ref(false)
 const configMsg = ref('')
+const configMsgType = ref('')        // 'ok' | 'err'
 const refreshing = ref(false)
 const backfilling = ref(false)
 
@@ -391,22 +457,38 @@ async function backfill() {
 async function saveConfig() {
   savingConfig.value = true
   configMsg.value = ''
+  configMsgType.value = ''
   try {
+    // cookie 为空不发（后端空串=清空凭证），仅在用户粘贴了新值时才带上。
     const payload = { group_id: form.group_id, enabled: form.enabled }
+    if (form.cookie && form.cookie.trim()) payload.cookie = form.cookie.trim()
     await axios.put('/api/xingqiu/config', payload)
+    form.cookie = ''                 // 保存后清空，避免重复提交/明文残留
     configMsg.value = '已保存'
+    configMsgType.value = 'ok'
     await loadStatus()
   } catch (e) {
-    configMsg.value = '保存失败'
+    configMsg.value = '保存失败：' + (e.response?.data?.detail || e.message)
+    configMsgType.value = 'err'
   } finally {
     savingConfig.value = false
   }
+}
+
+// 深链跳转：滚动到目标帖子并短暂高亮（先确保其正文已加载）
+async function focusPost(pid) {
+  if (!pid) return
+  await loadDetail(pid)
+  await nextTick()
+  const el = document.querySelector(`[data-post-id="${pid}"]`)
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   await loadStatus()
   await loadPosts(1)
+  if (focusPostId.value) focusPost(focusPostId.value)
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
@@ -488,6 +570,31 @@ onUnmounted(() => {
 .switch-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); cursor: pointer; }
 .settings-actions { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
 .config-msg { font-size: 12px; color: var(--success); }
+.config-msg.err { color: #dc2626; }
+.cookie-row { display: flex; align-items: center; gap: 8px; }
+.cookie-row .cookie-input { flex: 1; }
+.cred-pill { font-size: 11px; padding: 3px 10px; border-radius: 999px; white-space: nowrap; border: 1px solid var(--border); }
+.cred-pill.ok { color: var(--success); border-color: rgba(22,163,74,.3); background: rgba(22,163,74,.08); }
+.cred-pill.warn { color: var(--warning); border-color: rgba(240,180,40,.3); background: rgba(240,180,40,.08); }
+.muted { color: var(--text-3); font-weight: 400; font-size: 11px; }
+.banner-hint { color: var(--text-2); font-weight: 400; }
+
+/* ── 扫码授权区 ── */
+.qr-row { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.qr-box { position: relative; width: 180px; border: 1px solid var(--border);
+          border-radius: var(--radius-md); overflow: hidden; background: #fff; flex: none; }
+.qr-box img { display: block; width: 100%; }
+.qr-box img.dim { filter: grayscale(1); opacity: .35; }
+.qr-mask { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+           text-align: center; font-size: 12px; color: var(--text-2); font-weight: 600;
+           background: rgba(255,255,255,.82); padding: 8px; line-height: 1.6; }
+.qr-mask.done { color: var(--success); }
+.qr-mask.scanned { color: var(--accent); }
+.qr-placeholder { flex: 1; min-width: 200px; font-size: 12px; color: var(--text-3);
+                  border: 1px dashed var(--border); border-radius: var(--radius-md);
+                  padding: 18px 12px; text-align: center; }
+.qr-row .btn { flex: none; }
+.settings-panel .config-msg { margin-top: 6px; }
 
 /* 列表 */
 .state { text-align: center; color: var(--text-3); padding: 48px 0; font-size: 13px; }
@@ -498,6 +605,8 @@ onUnmounted(() => {
   border-radius: var(--radius-lg); overflow: hidden; transition: border-color .15s;
 }
 .post-card:hover { border-color: rgba(37,99,235,.35); }
+.post-card.focused { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37,99,235,.25); animation: memo-flash 1.6s ease-out 1; }
+@keyframes memo-flash { 0% { box-shadow: 0 0 0 3px rgba(37,99,235,.45); } 100% { box-shadow: 0 0 0 2px rgba(37,99,235,.25); } }
 .post-head { padding: 14px 16px 10px; }
 .post-meta { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
 .post-author { font-size: 12px; font-weight: 600; color: var(--accent); }
@@ -599,6 +708,10 @@ onUnmounted(() => {
   .blog-view { padding: 12px; }
   .blog-header { flex-wrap: wrap; gap: 10px; }
   .settings-row.inline { gap: 14px; }
+}
+/* 很窄屏幕下三图降为两列，避免每格过小 */
+@media (max-width: 480px) {
+  .post-images.n-3 { grid-template-columns: repeat(2, 1fr); }
 }
 
 /* 分类标签栏（按作者，如 芒种/小满）*/

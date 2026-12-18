@@ -22,10 +22,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
+import secrets
+import threading
+import time
 import urllib.parse
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -35,7 +40,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from loguru import logger
 from pydantic import BaseModel
 
-from quantforge.api.routes.auth import get_current_user
+from quantforge.api.routes.auth import get_admin_user, get_current_user
 from quantforge.data.storage import db_cache
 from quantforge.data.feed import zsxq, youdao
 
@@ -53,9 +58,9 @@ _DEFAULT_GROUPS = [
     {"id": "28855458518111", "name": "调研纪要"},
     {"id": "28888222154481", "name": "180K"},
 ]
-# 默认 zsxq cookie：未在配置里设置时直接使用，无需前端再输入。
-_DEFAULT_COOKIE = ("zsxq_access_token=9A57848F-1B12-450D-B7CA-97D253CE3DCA_EC1B83038A4878DC; "
-                   "abtest_env=product")
+# zsxq cookie 只来自扫码授权（/qr/start）或手动粘贴（PUT /config），不再内置默认 token。
+# 历史上这里硬编码过一个 access_token 兜底，导致「不扫码也能抓」——即用户说的
+# 「token 可以登录的方式」。现已移除：未授权即抓取失败，强制走扫码授权（与公众号一致）。
 _CRAWL_INTERVAL = 600        # 10 分钟
 _FETCH_COUNT = 20            # 每轮拉取最近 N 条主题
 _MAX_YOUDAO_PER_CYCLE = 30   # 每轮最多抓取的有道笔记数（防止单轮过久；超额由懒加载兜底）
@@ -100,7 +105,8 @@ async def _run(fn, *args):
 # ── 配置读写 ──────────────────────────────────────────────────────────────
 
 def _get_cookie() -> str:
-    return db_cache.app_config_get(_CFG_COOKIE, "") or _DEFAULT_COOKIE
+    """已授权的 zsxq cookie（扫码或粘贴写入 app_config）。未授权返回空串，不再有内置兜底。"""
+    return db_cache.app_config_get(_CFG_COOKIE, "") or ""
 
 
 def _get_group() -> str:
@@ -309,10 +315,10 @@ async def _gen_ai_title(text: str) -> str:
     snippet = body[:1500]
     try:
         from quantforge.api.ai_client import chat
-        # 博客标题指定走 MiniMax（DeepSeek 账号常欠费/限流）；失败仍回退其余 preset。
+        # 博客标题：小预算(64)关思考走 glm5.2，避免推理吃光预算致正文空、回退 MiniMax。
         out = await chat(
             _AI_TITLE_SYSTEM, snippet, max_tokens=64, caller="blog_title",
-            provider="minimax-m3",
+            disable_reasoning=True
         )
     except Exception as exc:
         logger.debug(f"blog._gen_ai_title 失败: {exc}")
@@ -430,6 +436,47 @@ async def _crawl_group(group_id: str, group_name: str, cookie: str, reason: str,
             "youdao": youdao_fetched, "ai_titles": titled, "error": ""}
 
 
+# ── 授权失效飞书提醒（连续 N 轮鉴权失败后推一次总结群，冷却期内不重推）──────────
+# 痛点：zsxq token 过期是静默断流——整点抓取只刷 401 日志，用户要等汇总第三段
+# 空了才发现（2026-11-25→11-27 实际发生过）。这里按「连续失败轮数」报警：
+# 单轮网络抖动不报（<limit 不推），报过一次进入冷却期防刷屏；任一轮成功即归零。
+_AUTH_FAIL_LIMIT = 2              # 连续 2 轮鉴权失败才报（整点节奏 ≈ 2 小时内报出）
+_AUTH_ALERT_COOLDOWN = 12 * 3600  # 报警冷却 12h（token 不会自愈，但免刷屏；重扫后自动归零）
+_auth_fail_streak = 0             # 连续鉴权失败轮数（进程内存；重启归零可接受）
+_auth_alert_at = 0.0              # 上次报警时间戳
+
+
+async def _maybe_auth_alert(failed: bool) -> None:
+    """crawl_once 出口记账：鉴权连续失败达阈值且不在冷却期 → 推飞书到总结群。
+
+    QF_NO_AUTH_ALERT=1 可关（与 QF_NO_* 家族同风格）。
+    """
+    global _auth_fail_streak, _auth_alert_at
+    if os.environ.get("QF_NO_AUTH_ALERT", "0") == "1":
+        return
+    if not failed:
+        _auth_fail_streak = 0
+        return
+    _auth_fail_streak += 1
+    if _auth_fail_streak < _AUTH_FAIL_LIMIT:
+        return
+    if time.time() - _auth_alert_at < _AUTH_ALERT_COOLDOWN:
+        return
+    _auth_alert_at = time.time()
+    _auth_fail_streak = 0   # 报过即重置：再失败从 1 重新累计，配合冷却双保险防刷屏
+    try:
+        from quantforge.api.routes import push   # 懒导入防循环依赖
+        await push.send_markdown_to_target(
+            "⚠️ 知识星球授权失效",
+            "机构荐股抓取连续两轮鉴权失败（401），**已断流**。\n\n"
+            "请到 **机构荐股页「设置」→ 扫码授权** 重新登录；\n\n"
+            "期间每日汇总第三段（机构荐股要点）会持续为空。",
+            summary=True)
+        logger.warning("blog: 授权失效提醒已推送（连续鉴权失败≥2轮）")
+    except Exception as exc:
+        logger.warning(f"blog: 授权失效提醒推送失败: {exc}")
+
+
 async def crawl_once(reason: str = "manual") -> dict:
     """抓一轮：遍历所有配置的星球，各拉最近 N 条 → 入库。返回汇总摘要。"""
     cookie = _get_cookie()
@@ -440,6 +487,7 @@ async def crawl_once(reason: str = "manual") -> dict:
     if not cookie:
         _last_status.update(at=datetime.now().isoformat(), ok=False, added=0,
                             error="未配置 zsxq cookie / access_token", youdao=0)
+        await _maybe_auth_alert(True)   # cookie 被清空/未配置也算授权失效
         return dict(_last_status)
 
     groups = _get_groups()
@@ -462,6 +510,8 @@ async def crawl_once(reason: str = "manual") -> dict:
                         ai_titles=total_titled, groups=per_group)
     logger.info(f"blog.crawl_once({reason}): groups={len(groups)} new={total_added} "
                 f"youdao={total_youdao} ai_titles={total_titled}")
+    # 同一 cookie 对所有星球生效：任一星球报「鉴权失败」即视为授权失效记账。
+    await _maybe_auth_alert(any("鉴权失败" in res.get("error", "") for res in per_group))
     return dict(_last_status)
 
 
@@ -789,3 +839,354 @@ def set_config(cfg: BlogConfig, _user: dict = Depends(get_current_user)):
         "group_id": _get_group(),
         "enabled": _is_enabled(),
     }
+
+
+# ── 扫码授权（headless Playwright + 微信官方 wxLogin SDK，二维码转发到设置页）─────
+#
+# zsxq 网页登录 = 微信开放平台网站扫码登录（scope=snsapi_login）。早期方案是有头弹窗
+# （服务器无 GUI 不可用）或手动粘贴 token。2026-09 验证出新链路：登录页「获取登录二维
+# 码」按钮虽无法自动点击（Angular 反爬），但按钮唯一作用就是调微信官方 SDK 的
+# ``new window.WxLogin(cfg)`` 创建二维码 iframe——我们自己在页面里直接调它即可绕过
+# 按钮。流程：headless chromium 开 wx.zsxq.com（bypass_csp 绕过页面 CSP 的 inline
+# script 限制）→ 注入 SDK → WxLogin 建二维码 iframe → 从 iframe 抠 uuid（window.uuid，
+# 新版页面为空时从二维码图片 src 兜底抠）→
+# 拉 ``open.weixin.qq.com/connect/qrcode/{uuid}`` 二维码图转发给前端展示 → 用户手机
+# 微信扫码确认 → iframe（self_redirect）自动跳 wx.zsxq.com/load?code=... → 页面 JS
+# 自己完成加密登录（RSA，无需逆向）并把 zsxq_access_token 写进 cookie → 后端轮询
+# cookie jar 收 token。注意：Playwright 对动态插入的 iframe 报告的 frame.url 为空
+# 串，必须按 iframe 元素的 src 属性过滤再 content_frame()（本地实测结论）。
+
+_QR_WAIT = 300  # 等待扫码秒数（前端 poll 150 次 × 2s 对齐）
+_QR_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+          "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+
+# 微信开放平台网站应用的固定参数（从 wx.zsxq.com 前端 JS 常量表抠出，2026-09 验证）。
+_WX_APPID = "wxa8d63c1238079ec4"
+_WX_REDIRECT = "https://wx.zsxq.com/load"
+
+# 微信官方 wxLogin SDK 源码（原出处 https://res.wx.qq.com/connect/zh_CN/htmledition/
+# js/wxLogin.js，这里从 wx.zsxq.com/chunk-R3X3H3RC.js 拷贝，869 字节，2026-09-21 版
+# 本地验证通过）。内嵌为常量，避免运行时外网依赖；SDK 十年未变，偶发不兼容时从上
+# 述地址重新拷贝即可。
+_WX_LOGIN_SDK_JS = r'''(function (l, i) {
+  l.WxLogin = function (e) {
+    var n = "default";
+    e.self_redirect === !0 ? n = "true" : e.self_redirect === !1 && (n = "false");
+    var r = i.createElement("iframe"),
+      t = "https://open.weixin.qq.com/connect/qrconnect?appid=" + e.appid + "&scope=" + e.scope + "&redirect_uri=" + e.redirect_uri + "&state=" + e.state + "&login_type=jssdk&self_redirect=" + n + "&styletype=" + (e.styletype || "") + "&sizetype=" + (e.sizetype || "") + "&bgcolor=" + (e.bgcolor || "") + "&rst=" + (e.rst || "");
+    t += e.style ? "&style=" + e.style : "", t += e.href ? "&href=" + e.href : "", t += e.lang === "en" ? "&lang=en" : "", r.src = t, r.frameBorder = "0", r.allowTransparency = "true", r.scrolling = "no", r.width = "300px", r.height = "400px";
+    var s = i.getElementById(e.id);
+    s.innerHTML = "", s.appendChild(r);
+  };
+})(window, document);
+'''
+
+# 线上服务器 MemoryMax=1500M + qf-thrash-guard（swap 抖动即重启服务），chromium 必须
+# 尽量瘦：关 GPU/扩展/后台网络/更新，限制 V8 堆。/dev/shm 小必须 --disable-dev-shm-usage。
+_QR_CHROMIUM_ARGS = [
+    "--no-sandbox",
+    "--disable-gpu",
+    "--disable-dev-shm-usage",
+    "--disable-extensions",
+    "--mute-audio",
+    "--no-first-run",
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-breakpad",
+    "--disable-client-side-phishing-detection",
+    "--disable-default-apps",
+    "--disable-renderer-backgrounding",
+    "--disable-background-timer-throttling",
+    "--js-flags=--max-old-space-size=128",
+]
+
+_qr_lock = threading.Lock()
+_qr_state: dict = {"running": False, "ok": False, "error": "", "qr": "",
+                   "phase": "", "started_at": 0, "_crawled": False}
+
+
+def _qr_set(**kw) -> None:
+    with _qr_lock:
+        _qr_state.update(kw)
+
+
+def _mem_headroom_ok() -> tuple[bool, str]:
+    """启动 chromium 前的内存预检（best-effort）：整机 MemAvailable 或本服务 cgroup
+    配额余量任一不足即拒绝启动，避免触发 cgroup OOM / qf-thrash-guard 连环重启。"""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    avail = int(line.split()[1]) // 1024  # MiB
+                    if avail < 500:
+                        return False, (f"服务器可用内存仅 {avail}MiB，暂无法启动浏览器，"
+                                       "请稍后重试或用下方粘贴入口")
+                    break
+    except Exception:
+        pass
+    # cgroup 用量（v2 优先，v1 兜底；未限额或读不到则跳过，只看整机）
+    for cur_f, max_f in (("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.max"),
+                         ("/sys/fs/cgroup/memory/memory.usage_in_bytes",
+                          "/sys/fs/cgroup/memory/memory.limit_in_bytes")):
+        try:
+            with open(cur_f) as f:
+                cur = int(f.read().strip())
+            with open(max_f) as f:
+                raw = f.read().strip()
+            if raw == "max":
+                break
+            head = (int(raw) - cur) // (1024 * 1024)  # MiB
+            if head < 400:
+                return False, (f"服务内存配额余量仅 {head}MiB，暂无法启动浏览器，"
+                               "请稍后重试或用下方粘贴入口")
+            break
+        except (OSError, ValueError):
+            continue
+    return True, ""
+
+
+def _find_qrconnect_frame(page):
+    """找微信扫码二维码的 iframe。Playwright 对动态插入 iframe 报告的 frame.url 为
+    空串，必须按 iframe 元素的 src 属性过滤再取 content_frame()（本地实测结论）。
+    找不到返回 None。"""
+    try:
+        for el in page.query_selector_all("iframe"):
+            src = el.get_attribute("src") or ""
+            if "qrconnect" in src or "open.weixin.qq.com" in src:
+                frame = el.content_frame()
+                if frame is not None:
+                    return frame
+    except Exception:
+        pass
+    return None
+
+
+def _wx_qr_data_url(ctx, uuid_: str) -> str:
+    """从微信官方地址拉二维码图，转 data URL 供前端 ``<img>`` 直接展示。
+
+    优先 ``ctx.request``（与浏览器上下文共享 UA/网络栈，降低微信侧风控差异），
+    失败回退 ``requests`` + 桌面 UA。"""
+    url = f"https://open.weixin.qq.com/connect/qrcode/{uuid_}"
+    try:
+        r = ctx.request.get(url, timeout=15000)
+        if r.ok:
+            return "data:image/jpeg;base64," + base64.b64encode(r.body()).decode()
+    except Exception as exc:
+        logger.debug(f"zsxq qr: ctx.request 拉二维码失败，回退 requests: {exc}")
+    resp = requests.get(url, headers={"User-Agent": _QR_UA,
+                                      "Referer": "https://open.weixin.qq.com/"}, timeout=15)
+    resp.raise_for_status()
+    return "data:image/jpeg;base64," + base64.b64encode(resp.content).decode()
+
+
+def _qr_worker() -> None:
+    """后台线程：headless 浏览器打开 wx.zsxq.com，注入微信官方 wxLogin SDK 生成登录
+    二维码转发给前端；用户手机扫码确认后页面 JS 自动完成登录，本线程轮询 cookie
+    jar 抓 zsxq_access_token。无 GUI 服务器可用。"""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        _qr_set(running=False, ok=False, qr="",
+                error="缺少 playwright，请运行: pip install playwright && python -m playwright install chromium")
+        return
+    ok_mem, why = _mem_headroom_ok()
+    if not ok_mem:
+        _qr_set(running=False, ok=False, qr="", error=why)
+        return
+    captured = ""
+    cancelled = False
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=_QR_CHROMIUM_ARGS)
+            try:
+                ctx = browser.new_context(bypass_csp=True, user_agent=_QR_UA, locale="zh-CN")
+                page = ctx.new_page()
+                try:
+                    page.goto("https://wx.zsxq.com", wait_until="domcontentloaded", timeout=30000)
+                except Exception as exc:
+                    _qr_set(running=False, ok=False, error=f"打开 wx.zsxq.com 失败: {exc}")
+                    return
+                # 注入 SDK + 建容器 + 实例化 WxLogin（绕过「获取登录二维码」按钮——
+                # 按钮唯一作用就是调 SDK，我们直接调）。div 的 id 必须等于 cfg.id，
+                # SDK 内部用 getElementById(cfg.id) 找容器。
+                try:
+                    page.add_script_tag(content=_WX_LOGIN_SDK_JS)
+                    page.evaluate(
+                        """(cfg) => {
+                            const d = document.createElement('div');
+                            d.id = cfg.id;
+                            d.style.cssText = 'position:fixed;top:0;left:0;width:300px;height:400px;'
+                                           + 'background:#fff;z-index:99999;overflow:hidden';
+                            document.body.appendChild(d);
+                            new window.WxLogin(cfg);
+                        }""",
+                        {"id": "qf-wx-login", "appid": _WX_APPID, "scope": "snsapi_login",
+                         "state": secrets.token_urlsafe(12),
+                         "redirect_uri": urllib.parse.quote(_WX_REDIRECT, safe=""),
+                         "self_redirect": True})
+                except Exception as exc:
+                    _qr_set(running=False, ok=False, error=f"微信二维码组件加载失败，请重试: {exc}")
+                    return
+                # 等二维码 iframe 出现（约 2~15s）
+                frame = None
+                for _ in range(30):
+                    frame = _find_qrconnect_frame(page)
+                    if frame is not None:
+                        break
+                    time.sleep(0.5)
+                if frame is None:
+                    _qr_set(running=False, ok=False, error="微信二维码组件加载失败，请重试")
+                    return
+                # 抠 uuid：qrconnect 页面新版已不把 uuid 挂 window，从二维码图片
+                # src（/connect/qrcode/{uuid}）兜底抠取。
+                qr_uuid = ""
+                for _ in range(30):
+                    try:
+                        qr_uuid = frame.evaluate("""(() => {
+                            if (window.uuid) return window.uuid;
+                            const img = document.querySelector(
+                                'img[src*="/connect/qrcode/"]');
+                            if (!img) return '';
+                            const m = img.src.match(/\\/connect\\/qrcode\\/([\\w-]+)/);
+                            return m ? m[1] : '';
+                        })()""")
+                    except Exception:
+                        pass
+                    if qr_uuid:
+                        break
+                    time.sleep(0.5)
+                if not qr_uuid:
+                    _qr_set(running=False, ok=False, error="二维码加载失败，请重试")
+                    return
+                try:
+                    _qr_set(qr=_wx_qr_data_url(ctx, qr_uuid))
+                except Exception as exc:
+                    _qr_set(running=False, ok=False, error=f"二维码图片获取失败: {exc}")
+                    return
+                # 轮询 cookie：扫码确认后 iframe 自动跳 /load?code=... → 页面 JS 完成
+                # 登录并把 zsxq_access_token 写进 cookie。cancel 阶段循环 1.5s 一拍生效；
+                # 上方 setup（goto+等 iframe，最坏 ~45s）不可中断属预期。
+                deadline = time.time() + _QR_WAIT
+                while time.time() < deadline:
+                    if not _qr_state.get("running"):
+                        cancelled = True
+                        break
+                    # best-effort 读 iframe 状态文案；二维码过期提前退出，「扫描成功」
+                    # 推 phase 给前端提示。iframe 开始跳转后 evaluate 会抛异常，忽略。
+                    try:
+                        txt = (frame.evaluate(
+                            "() => (document.querySelector('.status') || {}).textContent || ''")
+                            or "").strip()
+                        if "过期" in txt:
+                            _qr_set(running=False, ok=False,
+                                    error="二维码已过期，请点「重新获取」再扫")
+                            return
+                        if "扫描成功" in txt:
+                            _qr_set(phase="scanned")
+                    except Exception:
+                        pass
+                    cookie_val = ""
+                    for c in ctx.cookies():
+                        if c.get("name") == "zsxq_access_token" and c.get("value"):
+                            cookie_val = c["value"]
+                            break
+                    if cookie_val:
+                        # 验证一次，确认是真登录态而非跳转半成品。
+                        try:
+                            zsxq.fetch_topics(_get_group(), f"zsxq_access_token={cookie_val}", 1)
+                            captured = cookie_val
+                            break
+                        except zsxq.ZsxqRateLimited:
+                            # 1059 限流发生在鉴权之后：能撞限流说明 token 已有效，
+                            # 视为成功（否则整月扫码窗口可能因限流误报超时）。
+                            captured = cookie_val
+                            break
+                        except Exception as exc:
+                            logger.debug(f"zsxq qr: 拿到 token 但验证未通过(可能还没跳完): {exc}")
+                    time.sleep(1.5)
+            finally:
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+    except Exception as exc:
+        msg = f"扫码登录出错: {exc}"
+        if "Executable doesn't exist" in str(exc):
+            msg = ("chromium 未安装：PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright "
+                   ".venv/bin/playwright install chromium")
+        elif "Target closed" in str(exc) or "Browser closed" in str(exc):
+            msg = "chromium 异常退出（疑似内存不足），请稍后重试或用下方粘贴入口"
+        _qr_set(running=False, ok=False, error=msg)
+        return
+    if captured:
+        db_cache.app_config_set(_CFG_COOKIE, f"zsxq_access_token={captured}")
+        _qr_set(running=False, ok=True, error="", qr="", phase="")
+        logger.info("zsxq: 扫码授权成功，cookie 已保存")
+    elif cancelled:
+        _qr_set(running=False, ok=False, error="已取消", qr="", phase="")
+    else:
+        _qr_set(running=False, ok=False,
+                error="超时未完成登录，请重试或用下方粘贴入口", qr="", phase="")
+
+
+@router.post("/qr/start")
+async def qr_start(_admin: dict = Depends(get_admin_user)):
+    """启动扫码授权：后台 headless 打开 wx.zsxq.com 并注入微信 SDK 生成二维码，
+    前端轮询 ``/qr/poll`` 取二维码与状态。
+
+    返回 ``{ok, started}``：``started=True`` 已新起一轮（前端开始轮询）；
+    ``started=False`` 已有进行中的扫码（继续轮询即可）。二维码图由 ``/qr/poll`` 在
+    ``want_qr=1`` 时异步返回（headless 开页 + 注入需数秒，非即时）。
+    """
+    with _qr_lock:
+        if _qr_state.get("running"):
+            return {"ok": True, "started": False}
+        _qr_state.update(running=True, ok=False, error="", qr="", phase="",
+                         started_at=int(time.time()), _crawled=False)
+    threading.Thread(target=_qr_worker, name="zsxq-qr-login", daemon=True).start()
+    return {"ok": True, "started": True}
+
+
+@router.get("/qr/poll")
+async def qr_poll(want_qr: bool = Query(False), _admin: dict = Depends(get_admin_user)):
+    """轮询扫码状态。返回 ``{state, qr, error, token_set, phase}``。
+
+    ``state``：``pending`` 进行中；``done`` 已授权（token 已保存，顺手触发一轮抓取，
+    仅一次）；``expired`` 超时/取消/失败。``qr`` 是二维码 data URL（~62KB），只在
+    ``want_qr=1``（客户端还没拿到图）时返回，避免每 2s 白传。``phase`` 为 ``scanned``
+    表示用户已扫、等手机确认。
+    """
+    with _qr_lock:
+        st = dict(_qr_state)
+    if st.get("ok"):
+        state = "done"
+    elif st.get("running"):
+        state = "pending"
+    else:
+        state = "expired"
+    # 授权成功后触发一轮抓取（仅触发一次）
+    if state == "done" and not st.get("_crawled"):
+        with _qr_lock:
+            if not _qr_state.get("_crawled"):
+                _qr_state["_crawled"] = True
+                fire = _is_enabled()
+            else:
+                fire = False
+        if fire:
+            asyncio.create_task(crawl_once("qr-login"))
+    return {
+        "state": state,
+        "qr": (st.get("qr") or "") if want_qr else "",
+        "error": st.get("error") or "",
+        "token_set": bool(_get_cookie()),
+        "phase": st.get("phase") or "",
+    }
+
+
+@router.post("/qr/cancel")
+async def qr_cancel(_admin: dict = Depends(get_admin_user)):
+    """取消正在进行的扫码（worker 轮询循环 1.5s 一拍内生效；setup 阶段不可中断）。"""
+    with _qr_lock:
+        _qr_state["running"] = False
+        _qr_state["error"] = "已取消"
+    return {"ok": True}

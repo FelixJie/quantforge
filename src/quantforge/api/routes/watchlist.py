@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -232,12 +232,14 @@ async def get_watchlist_overview(current_user: dict = Depends(get_current_user))
         for c, row in snap.items():
             quote_map[c] = {k: row.get(k) for k in _QUOTE_OVERVIEW_FIELDS}
 
-    # 研报徽标：从本地库读篇数/最新日期（后台 warmer 已预热，纯 SQL，秒回）。
+    # 研报 / 调研纪要徽标：从本地库读篇数/最新日期（后台 warmer 已预热，纯 SQL，秒回）。
     reps = db_cache.reports_summary_many(codes)
+    memos = db_cache.blog_mentions_summary_many(codes)
 
     enriched = [{**it, **(quote_map.get(it["code"]) or {}),
-                 "reports": reps.get(it["code"])} for it in items]
-    return {"items": enriched, "count": len(enriched), "updated_at": datetime.utcnow().isoformat(timespec="seconds")}
+                 "reports": reps.get(it["code"]),
+                 "blog_mentions": memos.get(it["code"])} for it in items]
+    return {"items": enriched, "count": len(enriched), "updated_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")}
 
 
 @router.post("/", status_code=status.HTTP_201_CREATED)
@@ -514,7 +516,7 @@ async def ai_diagnose(
                 parsed = _loads_lenient(raw)
                 rows = parsed if isinstance(parsed, list) else parsed.get("data") or parsed.get("items") or []
                 by_code = {str(r.get("code", "")).upper(): r for r in rows if isinstance(r, dict)}
-                asof = datetime.utcnow().isoformat(timespec="seconds")
+                asof = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
                 for c in valid:
                     r = by_code.get(c) or by_code.get(_em6(c))
                     if not r:

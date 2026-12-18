@@ -8,6 +8,7 @@ from loguru import logger
 
 from quantforge.core.constants import Exchange, Interval
 from quantforge.core.errors import DataError
+from quantforge.data.feed.akshare_compat import resolve_ak_fn
 from quantforge.data.feed.base import DataFeed
 
 # Mapping from our Interval enum to AKShare period parameter
@@ -62,11 +63,12 @@ class AKShareFeed(DataFeed):
 
         Tries East Money backend first, falls back to Sina Finance if that fails.
         """
-        import akshare as ak
-
-        # Primary: East Money via stock_zh_a_hist
+        # Primary: East Money via stock_zh_a_hist(1.20.46 更名 stock_zh_a_hist_em, 兼容层解析)
         try:
-            df = ak.stock_zh_a_hist(
+            fn_em = resolve_ak_fn("stock_zh_a_hist")
+            if fn_em is None:
+                raise RuntimeError("akshare 东财日K接口不可用")
+            df = fn_em(
                 symbol=symbol,
                 period=period,
                 start_date=start_date,
@@ -78,7 +80,7 @@ class AKShareFeed(DataFeed):
         except Exception as e:
             logger.warning(f"stock_zh_a_hist failed for {symbol}: {e}; trying Sina Finance...")
 
-        # Fallback: Sina Finance via stock_zh_a_daily
+        # Fallback: Sina Finance via stock_zh_a_daily(1.20.46 更名 stock_zh_a_hist_sina, 列一致)
         # Symbol prefix: 6xxxxx → sh, 0/3xxxxx → sz, 8/4xxxxx → bj
         if symbol.startswith("6"):
             sina_sym = f"sh{symbol}"
@@ -87,7 +89,10 @@ class AKShareFeed(DataFeed):
         else:
             sina_sym = f"sz{symbol}"
 
-        df = ak.stock_zh_a_daily(
+        fn_sina = resolve_ak_fn("stock_zh_a_daily")
+        if fn_sina is None:
+            raise DataError(f"akshare sina日K接口不可用: {symbol}")
+        df = fn_sina(
             symbol=sina_sym,
             start_date=start_date,
             end_date=end_date,

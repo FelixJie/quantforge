@@ -3,7 +3,7 @@
     <!-- 顶栏 -->
     <div class="cmp-head">
       <div>
-        <h2 class="cmp-title">个股对比</h2>
+        <h2 class="cmp-title">个股对比 <span class="qf-en">Compare</span></h2>
         <p class="cmp-sub text-3">最多同时对比 6 只个股，横向看清行情、估值、技术、动量与机构目标价。</p>
       </div>
     </div>
@@ -153,6 +153,8 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import axios from 'axios'
 import { useWatchlistStore } from '../stores/watchlist'
+import { useDialog } from '../composables/useDialog'
+const { alert } = useDialog()
 
 const route = useRoute()
 const watchlistStore = useWatchlistStore()
@@ -197,11 +199,11 @@ function onSearch() {
   }, 250)
 }
 
-function addStock(symbol, name) {
+async function addStock(symbol, name) {
   symbol = String(symbol).trim().toUpperCase()
   if (!symbol) return
   if (picked.value.some(p => p.symbol === symbol)) { kw.value=''; suggests.value=[]; return }
-  if (picked.value.length >= 6) { alert('最多对比 6 只股票'); return }
+  if (picked.value.length >= 6) { await alert('最多对比 6 只股票'); return }
   picked.value.push({ symbol, name: name || symbol })
   kw.value = ''
   suggests.value = []
@@ -247,7 +249,7 @@ async function runCompare() {
     })
     result.value = data
   } catch (e) {
-    alert('对比失败：' + (e.response?.data?.detail || e.message))
+    await alert('对比失败：' + (e.response?.data?.detail || e.message))
   } finally {
     loading.value = false
   }
@@ -479,4 +481,14 @@ function alignSeries(sDates, sVals, axis) {
 .risk-line { font-size: 12px; color: var(--text-2, #64748b); line-height: 1.5; }
 
 .empty-hint { padding: 40px; text-align: center; color: var(--text-3, #94a3b8); }
+
+/* ── 移动端适配 ── */
+@media (max-width: 768px) {
+  .pick-row { flex-wrap: wrap; gap: 8px; }
+  .search-wrap { min-width: 0; flex: 1 1 100%; order: -1; }
+  .period-sel { width: auto; flex: 1 1 auto; }
+  .cmp-chart { height: 220px; }
+  .pick-card, .chart-card, .table-card { padding: 12px; }
+  /* 6 股横向对比表:保留 .table-scroll 横滚(对比语义,不转卡片) */
+}
 </style>

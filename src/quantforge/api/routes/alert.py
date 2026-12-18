@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -398,7 +398,7 @@ async def check_rules_for_user(
         return {"checked": 0, "triggered": 0, "rules": []}
 
     # Cooldown guard: do not re-trigger within 10 minutes of the last trigger
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     triggered: List[Dict[str, Any]] = []
 
     for rule in rules:
@@ -569,7 +569,7 @@ async def create_alert(
         "type": req.type,
         "target": float(req.target),
         "enabled": True,
-        "created_at": datetime.utcnow().isoformat(timespec="seconds"),
+        "created_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds"),
         "last_triggered_at": None,
         "notes": req.notes or "",
     }

@@ -2,10 +2,22 @@
   <div class="ir-layout">
     <!-- ── 左侧：历史报告 ── -->
     <aside class="ir-history">
-      <div class="hist-title">报告</div>
+      <div class="hist-title">报告 · {{ history.length }}</div>
+      <div class="hist-search">
+        <input
+          v-model="histQuery"
+          class="hist-search-input"
+          type="search"
+          placeholder="搜索主题 / 关键词…"
+        />
+        <span v-if="histQuery" class="hist-search-clear" @click="histQuery = ''">×</span>
+      </div>
       <div v-if="history.length === 0" class="hist-empty">暂无报告</div>
+      <div v-else-if="filteredHistory.length === 0" class="hist-empty">
+        无匹配「{{ histQuery }}」的报告
+      </div>
       <div
-        v-for="h in history"
+        v-for="h in filteredHistory"
         :key="h.slug"
         :class="{ 'hist-item': true, active: currentSlug === h.slug, 'hist-item--err': h.status === 'error' }"
         @click="loadReport(h.slug)"
@@ -18,7 +30,7 @@
           <div v-if="h.status === 'error'" class="hist-err-stage">
             {{ h.stage ? `失败于：${h.stage}` : '分析失败' }} · {{ fmtDate(h.updated_at) }}
           </div>
-          <div v-else class="hist-meta">{{ fmtDate(h.updated_at || h.created_at) }} · {{ h.report_count }} 篇研报</div>
+          <div v-else class="hist-meta">更新 {{ fmtDate(h.updated_at || h.created_at) }} · {{ h.report_count }} 篇研报</div>
         </div>
       </div>
     </aside>
@@ -30,6 +42,7 @@
         <div class="hero-text">
           <h2>产业链分析 · 研报精读</h2>
           <p class="hero-sub">汇聚行业研报 + 机构荐股数据库，AI 逐层拆解产业链构成与成本占比、整合机构评级共识并给出多只标的。<b>由后台每日定时生成</b>，新增/重跑主题请在管理后台操作。</p>
+          <p class="hero-upt" v-if="latestUpdate"><b>最新更新时间</b> {{ fmtDate(latestUpdate) }}</p>
         </div>
         <!-- 后台分析中：显示详细进度 -->
         <div v-if="analyzing" class="hero-progress">
@@ -65,7 +78,7 @@
               <span v-for="k in report.keywords" :key="k" class="bh-kw-chip">{{ k }}</span>
             </div>
             <div class="bh-meta">
-              <span>更新 {{ fmtDate(report.updated_at) || report.generated_at || fmtDate(report.created_at) }}</span>
+              <span>最新更新 {{ fmtDate(report.updated_at) || report.generated_at || fmtDate(report.created_at) }}</span>
               <span v-if="report.analysis_round" class="round-tag">第 {{ report.analysis_round }} 次</span>
               <span class="bh-dot">·</span>
               <span>研报 {{ (report.reports || []).length }} 篇</span>
@@ -82,6 +95,38 @@
             </div>
           </div>
           <div class="board-ops">
+            <div class="board-search">
+              <span class="bs-icon">🔍</span>
+              <input
+                v-model="reportQuery"
+                class="bsearch-input"
+                type="search"
+                placeholder="搜个股 / 代码 定位环节…"
+                @keydown.esc="clearReportSearch"
+              />
+              <span v-if="reportQuery" class="bsearch-clear" @click="clearReportSearch">×</span>
+              <div v-if="reportQuery.trim()" class="bsearch-pop">
+                <template v-if="searchResults.length">
+                  <div class="bsr-item" v-for="e in searchResults" :key="e.code || e.name">
+                    <div class="bsr-head">
+                      <b>{{ e.name || '(未命名)' }}</b>
+                      <span class="mono bsr-code" v-if="e.code">{{ e.code }}</span>
+                    </div>
+                    <div class="bsr-hits">
+                      <button
+                        v-for="(h, hi) in e.hits" :key="hi"
+                        class="bsr-chip"
+                        @click="gotoStock(e, h.tab)"
+                      >
+                        <span class="bsr-tab">{{ h.tabLabel }}</span>
+                        <span class="bsr-ctx" v-if="h.ctx">{{ h.ctx }}</span>
+                      </button>
+                    </div>
+                  </div>
+                </template>
+                <div v-else class="bsr-empty">本报告未提及「{{ reportQuery.trim() }}」</div>
+              </div>
+            </div>
             <button class="op-btn" @click="exportJson">导出 JSON</button>
           </div>
         </div>
@@ -114,180 +159,6 @@
         </div>
 
         <div class="tab-body">
-          <!-- 瓶颈卡位（瓶颈理论核心：卡脖子环节排行 + 价值迁移 + 海外催化映射） -->
-          <div v-if="activeTab === 'bottleneck'">
-            <div class="decision-head">
-              <h4>🎯 瓶颈卡位 · 卡脖子环节优先</h4>
-              <span class="decision-asof">押产业链最卡脖子的上游核心环节，回避终端整机巨头</span>
-            </div>
-
-            <!-- 瓶颈环节排行（按卡脖子评分降序） -->
-            <div class="panel" v-if="bottleneckRanking.length">
-              <h4>🔒 瓶颈环节排行 · 卡脖子评分</h4>
-              <p class="cost-hint">评分越高越卡脖子（国产化率低 / 集中度高 / 技术壁垒高 / 不可替代）。这是“押上游卡脖子环节”的核心抓手。</p>
-              <div class="bn-list">
-                <div class="bn-item" v-for="(b, i) in bottleneckRanking" :key="i">
-                  <div class="bn-rank">{{ i + 1 }}</div>
-                  <div class="bn-body">
-                    <div class="bn-top">
-                      <b class="bn-name">{{ b.name }}</b>
-                      <span class="bn-score" :class="scoreClass(b.score)">卡脖子 {{ b.score ?? '-' }}</span>
-                      <span class="bn-vshare" v-if="b.value_share">价值量 {{ b.value_share }}</span>
-                    </div>
-                    <div class="bn-bar"><div class="bn-bar-fill" :class="scoreClass(b.score)" :style="{ width: Math.max(0, Math.min(100, Number(b.score) || 0)) + '%' }"></div></div>
-                    <div class="bn-reason" v-if="b.reason">{{ b.reason }}</div>
-                    <div class="bn-leader" v-if="b.leader">🏆 龙头：{{ b.leader }}</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div v-else class="empty-tip">本次分析未生成瓶颈环节排行（研报样本不足或解析失败，可重新分析）。</div>
-
-            <!-- 个股卡脖子评分榜（个股维度） -->
-            <div class="panel" v-if="bottleneckStocks.length">
-              <h4>🏅 个股卡脖子评分榜</h4>
-              <p class="cost-hint">从研报筛出处于卡脖子上游核心环节的个股，按卡脖子评分排序。市值/PE/年涨幅取自实时行情，关注度=库内研报家数，预期利润增速取一致预期 EPS，缺数据留空。</p>
-              <div class="bs-scroll">
-                <table class="data-table bs-table">
-                  <thead>
-                    <tr>
-                      <th>#</th><th>标的</th><th>瓶颈环节</th><th>卡脖子</th>
-                      <th>市值(亿)</th><th>年涨幅</th><th>PE</th><th>估值判定</th>
-                      <th>关注度</th><th>预期利润增速</th><th>上季度增速</th><th></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="(s, i) in bottleneckStocks" :key="s.code || i">
-                      <td class="bs-rank">{{ i + 1 }}</td>
-                      <td>
-                        <b>{{ s.name || qOf(s.code).name }}</b>
-                        <span class="mono bs-code" v-if="s.code">{{ s.code }}</span>
-                        <div class="bs-reason" v-if="s.reason">{{ s.reason }}</div>
-                      </td>
-                      <td>{{ s.segment || '-' }}</td>
-                      <td><span class="bn-score" :class="scoreClass(s.score)">{{ s.score ?? '-' }}</span></td>
-                      <td class="mono">{{ s.mcap_yi != null ? Math.round(s.mcap_yi) : '-' }}</td>
-                      <td class="mono" :class="pctClass(s.year_change)">{{ fmtPct(s.year_change) }}</td>
-                      <td class="mono">{{ s.pe_ttm != null && s.pe_ttm !== 0 ? s.pe_ttm : '-' }}</td>
-                      <td><span v-if="s.valuation" class="bs-val" :class="valuationClass(s.valuation)">{{ s.valuation }}</span><span v-else>-</span></td>
-                      <td class="mono">{{ s.attention != null ? s.attention : '-' }}</td>
-                      <td class="mono" :class="pctClass(s.fwd_growth)">{{ fmtPct(s.fwd_growth) }}</td>
-                      <td class="mono" :class="pctClass(s.prev_growth)">{{ fmtPct(s.prev_growth) }}</td>
-                      <td><button v-if="s.code" class="op-btn xs" @click="addWatch(s.code, s.name || qOf(s.code).name)">+自选</button></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <!-- 价值量迁移 -->
-            <div class="panel value-mig" v-if="valueMigration && (valueMigration.trend || valueMigration.to)">
-              <h4>🔀 价值量迁移 · 未来瓶颈在哪</h4>
-              <div class="vm-flow" v-if="valueMigration.from || valueMigration.to">
-                <span class="vm-node from">{{ valueMigration.from || '—' }}</span>
-                <span class="vm-arrow">➜</span>
-                <span class="vm-node to">{{ valueMigration.to || '—' }}</span>
-              </div>
-              <p class="para" v-if="valueMigration.trend">{{ valueMigration.trend }}</p>
-              <div class="vm-benef" v-if="valueMigration.beneficiary">🎯 受益：{{ valueMigration.beneficiary }}</div>
-            </div>
-
-            <!-- 海外一级催化 → 国内卡位供应商映射 -->
-            <div class="panel" v-if="overseasMapping.length">
-              <h4>🌐 海外催化 → 国内卡位映射</h4>
-              <p class="cost-hint">由海外龙头（英伟达 / 台积电等）的资本开支 / 订单 / 技术路线倒推国内最卡脖子的二阶上游供应商。</p>
-              <div class="om-list">
-                <div class="om-item" v-for="(m, i) in overseasMapping" :key="i">
-                  <div class="om-head">
-                    <span class="om-anchor">{{ m.overseas_anchor }}</span>
-                    <span class="om-cert" :class="'conv-' + impKey(m.certainty)" v-if="m.certainty">确定性 {{ m.certainty }}</span>
-                  </div>
-                  <div class="om-trans" v-if="m.transmission">{{ m.transmission }}</div>
-                  <div class="om-seg" v-if="m.domestic_segment">🔒 卡位环节：<b>{{ m.domestic_segment }}</b></div>
-                  <div class="om-cat" v-if="m.catalyst">{{ m.catalyst }}</div>
-                  <div class="om-stocks" v-if="(m.stocks || []).length">
-                    <div class="om-stock" v-for="(s, si) in m.stocks" :key="si">
-                      <b>{{ s.name || qOf(s.code).name }}</b>
-                      <span class="mono om-code" v-if="s.code">{{ s.code }}</span>
-                      <span class="mono om-price" v-if="qOf(s.code).price">¥{{ qOf(s.code).price }}</span>
-                      <span class="om-role" v-if="s.role">{{ s.role }}</span>
-                      <button v-if="s.code" class="op-btn xs" @click="addWatch(s.code, s.name || qOf(s.code).name)">+自选</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- 明日操作决策 -->
-          <div v-if="activeTab === 'decision'">
-            <div class="decision-head">
-              <h4>📌 明日操作建议</h4>
-              <span class="decision-asof">
-                基于 {{ report.facts_count || report.pdf_used || 0 }} 篇研报 · 更新于 {{ fmtDate(report.updated_at) || report.generated_at }}
-              </span>
-            </div>
-            <p class="disclaimer">⚠️ 以下为基于研报与估值的 AI 辅助判断，非投资建议，决策与风险自负。</p>
-
-            <div class="panel market-view" v-if="decision.market_view">
-              <h4>🧭 产业短期看法</h4>
-              <p class="para">{{ decision.market_view }}</p>
-            </div>
-
-            <div class="picks-banner" v-if="topPicks.length">
-              <span class="pb-label">🥇 首选（{{ topPicks.length }} 只）</span>
-              <div class="pb-list">
-                <span class="pb-text" v-for="(tp, i) in topPicks" :key="i">
-                  <b v-if="tp.name">{{ tp.name }}</b><span v-if="tp.code" class="mono"> {{ tp.code }}</span>
-                  <span v-if="tp.chain_position" class="cp-tag" :class="'cp-' + chainPosKey(tp.chain_position)">{{ tp.chain_position }}</span>
-                  <template v-if="tp.reason">{{ tp.name ? ' · ' : '' }}{{ tp.reason }}</template>
-                </span>
-              </div>
-            </div>
-
-            <div class="cand-grid" v-if="buyCandidates.length">
-              <div class="cand-card" v-for="(c, i) in buyCandidates" :key="i"
-                   :class="{ 'is-terminal': chainPosKey(c.chain_position) === 'terminal' }">
-                <div class="cc-head">
-                  <div class="cc-name">
-                    <span class="cc-rank">#{{ i + 1 }}</span>
-                    <b>{{ c.name }}</b><span class="mono cc-code">{{ c.code }}</span>
-                  </div>
-                  <span class="cc-action" :class="actionClass(c.action)">{{ c.action || '关注' }}</span>
-                </div>
-                <div class="cc-tags">
-                  <span v-if="c.chain_position" class="cc-tag cp" :class="'cp-' + chainPosKey(c.chain_position)">{{ c.chain_position }}</span>
-                  <span v-if="c.tier" class="cc-tag tier" :class="'tier-' + tierKey(c.tier)">{{ c.tier }}</span>
-                  <span class="cc-tag conv" :class="'conv-' + impKey(c.conviction)">信心 {{ c.conviction || '-' }}</span>
-                  <span class="cc-tag" v-if="c.horizon">{{ c.horizon }}</span>
-                  <span class="cc-tag up" :class="upsideClass(c.upside)" v-if="c.upside">空间 {{ c.upside }}</span>
-                </div>
-                <div class="cc-prices">
-                  <div><span>现价</span><b class="mono">{{ c.current ?? '-' }}</b></div>
-                  <div><span>买入区间</span><b class="mono">{{ c.entry || '-' }}</b></div>
-                  <div><span>目标价</span><b class="mono">{{ c.target ?? '-' }}</b></div>
-                  <div><span>止损</span><b class="mono">{{ c.stop || '-' }}</b></div>
-                </div>
-                <div class="cc-row" v-if="c.catalyst"><span>催化</span><p>{{ c.catalyst }}</p></div>
-                <div class="cc-row" v-if="c.logic"><span>逻辑</span><p>{{ c.logic }}</p></div>
-                <div class="cc-row risk" v-if="c.risk"><span>风险</span><p>{{ c.risk }}</p></div>
-                <button class="op-btn sm cc-add" @click="addWatch(c.code, c.name)">+ 自选</button>
-              </div>
-            </div>
-            <div v-else class="empty-tip">本次分析未生成明确的操作建议（研报样本不足或解析失败，可重新分析）。</div>
-
-            <div class="panel" v-if="(decision.watch || []).length">
-              <h4>👀 次选关注</h4>
-              <div class="chips">
-                <span v-for="(w, i) in decision.watch" :key="i" class="kp-chip">{{ w }}</span>
-              </div>
-            </div>
-            <div class="panel notes-panel" v-if="decision.notes">
-              <h4>📝 组合与纪律</h4>
-              <p class="para">{{ decision.notes }}</p>
-            </div>
-          </div>
-
           <!-- 总览 -->
           <div v-if="activeTab === 'overview'">
 
@@ -389,21 +260,13 @@
                 <div class="pc-label">🏆 龙头股</div>
                 <div class="pc-text">{{ res.leader }}</div>
               </div>
-              <div class="point-card pc-bottleneck" v-if="res.bottleneck">
+              <div class="point-card pc-bottleneck" v-if="bottleneckRanking.length || res.bottleneck">
                 <div class="pc-label">🔒 最大卡脖子</div>
-                <div class="pc-text">{{ res.bottleneck }}</div>
-              </div>
-              <div class="point-card pc-irrep" v-if="res.irreplaceable">
-                <div class="pc-label">💎 不可替代性最强</div>
-                <div class="pc-text">{{ res.irreplaceable }}</div>
+                <div class="pc-text">{{ bottleneckRanking.length ? (bottleneckRanking[0].name + '：' + (bottleneckRanking[0].reason || '')) : res.bottleneck }}</div>
               </div>
               <div class="point-card pc-catchup" v-if="res.fastest_catchup">
                 <div class="pc-label">🚀 追赶最快</div>
                 <div class="pc-text">{{ res.fastest_catchup }}</div>
-              </div>
-              <div class="point-card pc-gap" v-if="res.leader_gap">
-                <div class="pc-label">📏 与龙头差距</div>
-                <div class="pc-text">{{ res.leader_gap }}</div>
               </div>
             </div>
 
@@ -418,7 +281,218 @@
               </div>
             </div>
 
+<!-- 估值建议 -->
+            <div class="panel" v-if="res.target_price">
+              <h4>🎯 整体目标价 / 估值中枢</h4>
+              <p class="para">{{ res.target_price }}</p>
+            </div>
+            <div class="panel" v-if="productTargets.length" style="margin-bottom:18px">
+              <h4>📦 整机 / 产品目标价</h4>
+              <table class="data-table">
+                <thead><tr><th>产品</th><th>当前均价</th><th>价格趋势</th><th>目标/展望</th><th>依据</th></tr></thead>
+                <tbody>
+                  <tr v-for="(p, i) in productTargets" :key="i">
+                    <td><b>{{ p.product }}</b></td>
+                    <td class="mono">{{ p.current_price || '-' }}</td>
+                    <td>{{ p.price_trend || '-' }}</td>
+                    <td class="mono">{{ p.target_price || '-' }}</td>
+                    <td>{{ p.note || '-' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-if="(res.target_prices || []).length">
+              <h4>💲 重点标的目标价</h4>
+              <table class="data-table">
+                <thead><tr><th>公司</th><th>现价</th><th>目标价</th><th>空间</th></tr></thead>
+                <tbody>
+                  <tr v-for="(t, i) in res.target_prices" :key="i" :data-scode="t.code || t.name">
+                    <td>{{ t.name }}</td>
+                    <td class="mono">{{ t.current ?? '-' }}</td>
+                    <td class="mono">{{ t.target ?? '-' }}</td>
+                    <td class="mono" :class="upsideClass(t.upside)">{{ t.upside || '-' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="panel" v-if="res.valuation" style="margin-top:18px">
+              <h4>📐 估值全景</h4>
+              <p class="para">{{ res.valuation }}</p>
+            </div>
+            <div class="panel" v-if="res.leader_gap">
+              <h4>📏 与龙头差距</h4>
+              <p class="para">{{ res.leader_gap }}</p>
+            </div>
+            <div class="panel">
+              <h4>💡 投资建议</h4>
+              <p class="para">{{ res.summary || '暂无' }}</p>
+            </div>
+
+
+<!-- 替代风险 + 风险提示 -->
+            <h4>⚠️ 赛道替代风险</h4>
+            <table class="data-table" v-if="(res.substitution_risk || []).length">
+              <thead><tr><th>模块</th><th>被替代概率</th><th>替代技术</th><th>时间窗口</th><th>投资影响</th></tr></thead>
+              <tbody>
+                <tr v-for="(r, i) in res.substitution_risk" :key="i">
+                  <td>{{ r.module }}</td>
+                  <td>{{ r.probability }}</td>
+                  <td>{{ r.tech }}</td>
+                  <td>{{ r.window }}</td>
+                  <td>{{ r.impact }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-else class="empty-tip">暂无替代风险数据</div>
+            <div class="panel" v-if="(res.risks || []).length" style="margin-top:20px">
+              <h4>风险提示</h4>
+              <div class="risk-item" v-for="(r, i) in res.risks" :key="i">⚠️ {{ r }}</div>
+            </div>
+
           </div>
+
+
+
+          <!-- 瓶颈卡位（瓶颈理论核心：卡脖子环节排行 + 价值迁移 + 海外催化映射） -->
+          <div v-if="activeTab === 'bottleneck'">
+            <div class="decision-head">
+              <h4>🎯 瓶颈卡位 · 卡脖子环节优先</h4>
+              <span class="decision-asof">押产业链最卡脖子的上游核心环节，回避终端整机巨头</span>
+            </div>
+
+            <!-- 瓶颈环节排行（按卡脖子评分降序） -->
+            <div class="panel" v-if="bottleneckRanking.length">
+              <h4>🔒 瓶颈环节排行 · 卡脖子评分</h4>
+              <p class="cost-hint">评分越高越卡脖子（国产化率低 / 集中度高 / 技术壁垒高 / 不可替代）。这是“押上游卡脖子环节”的核心抓手。</p>
+              <div class="bn-list">
+                <div class="bn-item" v-for="(b, i) in bottleneckRanking" :key="i">
+                  <div class="bn-rank">{{ i + 1 }}</div>
+                  <div class="bn-body">
+                    <div class="bn-top">
+                      <b class="bn-name">{{ b.name }}</b>
+                      <span class="bn-score" :class="scoreClass(b.score)">卡脖子 {{ b.score ?? '-' }}</span>
+                      <span class="bn-vshare" v-if="b.value_share">价值量 {{ b.value_share }}</span>
+                    </div>
+                    <div class="bn-bar"><div class="bn-bar-fill" :class="scoreClass(b.score)" :style="{ width: Math.max(0, Math.min(100, Number(b.score) || 0)) + '%' }"></div></div>
+                    <div class="bn-reason" v-if="b.reason">{{ b.reason }}</div>
+                    <div class="bn-leader" v-if="b.leader">🏆 龙头：{{ b.leader }}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div v-else class="empty-tip">本次分析未生成瓶颈环节排行（研报样本不足或解析失败，可重新分析）。</div>
+
+            <!-- 个股卡脖子评分榜（个股维度） -->
+            <div class="panel" v-if="bottleneckStocks.length">
+              <h4>🏅 个股卡脖子评分榜</h4>
+              <p class="cost-hint">从研报筛出处于卡脖子上游核心环节的个股，按卡脖子评分排序。市值/PE/年涨幅取自实时行情，关注度=库内研报家数，预期利润增速取一致预期 EPS，缺数据留空。</p>
+              <div class="bs-scroll">
+                <table class="data-table bs-table">
+                  <thead>
+                    <tr>
+                      <th>#</th><th>标的</th><th>瓶颈环节</th><th>卡脖子</th>
+                      <th>市值(亿)</th><th>年涨幅</th><th>PE</th><th>估值判定</th>
+                      <th>关注度</th><th>预期利润增速</th><th>上季度增速</th><th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(s, i) in bottleneckStocks" :key="s.code || i" :data-scode="s.code || s.name">
+                      <td class="bs-rank">{{ i + 1 }}</td>
+                      <td>
+                        <b :class="{ 'stock-link': s.code }" @click="goStock(s.code)">{{ s.name || qOf(s.code).name }}</b>
+                        <span class="mono bs-code" v-if="s.code">{{ s.code }}</span>
+                        <div class="bs-reason" v-if="s.reason">{{ s.reason }}</div>
+                      </td>
+                      <td>{{ s.segment || '-' }}</td>
+                      <td><span class="bn-score" :class="scoreClass(s.score)">{{ s.score ?? '-' }}</span></td>
+                      <td class="mono">{{ s.mcap_yi != null ? Math.round(s.mcap_yi) : '-' }}</td>
+                      <td class="mono" :class="pctClass(s.year_change)">{{ fmtPct(s.year_change) }}</td>
+                      <td class="mono">{{ s.pe_ttm != null && s.pe_ttm !== 0 ? s.pe_ttm : '-' }}</td>
+                      <td><span v-if="s.valuation" class="bs-val" :class="valuationClass(s.valuation)">{{ s.valuation }}</span><span v-else>-</span></td>
+                      <td class="mono">{{ s.attention != null ? s.attention : '-' }}</td>
+                      <td class="mono" :class="pctClass(s.fwd_growth)">{{ fmtPct(s.fwd_growth) }}</td>
+                      <td class="mono" :class="pctClass(s.prev_growth)">{{ fmtPct(s.prev_growth) }}</td>
+                      <td><button v-if="s.code" class="op-btn xs" @click="addWatch(s.code, s.name || qOf(s.code).name)">+自选</button></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+
+
+          <!-- 明日操作决策 -->
+          <div v-if="activeTab === 'decision'">
+            <div class="decision-head">
+              <h4>📌 明日操作建议</h4>
+              <span class="decision-asof">
+                基于 {{ report.facts_count || report.pdf_used || 0 }} 篇研报 · 更新于 {{ fmtDate(report.updated_at) || report.generated_at }}
+              </span>
+            </div>
+            <p class="disclaimer">⚠️ 以下为基于研报与估值的 AI 辅助判断，非投资建议，决策与风险自负。</p>
+
+            <div class="panel market-view" v-if="decision.market_view">
+              <h4>🧭 产业短期看法</h4>
+              <p class="para">{{ decision.market_view }}</p>
+            </div>
+
+            <div class="picks-banner" v-if="topPicks.length">
+              <span class="pb-label">🥇 首选（{{ topPicks.length }} 只）</span>
+              <div class="pb-list">
+                <span class="pb-text" v-for="(tp, i) in topPicks" :key="i">
+                  <b v-if="tp.name">{{ tp.name }}</b><span v-if="tp.code" class="mono"> {{ tp.code }}</span>
+                  <span v-if="tp.chain_position" class="cp-tag" :class="'cp-' + chainPosKey(tp.chain_position)">{{ tp.chain_position }}</span>
+                  <template v-if="tp.reason">{{ tp.name ? ' · ' : '' }}{{ tp.reason }}</template>
+                </span>
+              </div>
+            </div>
+
+            <div class="cand-grid" v-if="buyCandidates.length">
+              <div class="cand-card" v-for="(c, i) in buyCandidates" :key="i"
+                   :data-scode="c.code || c.name"
+                   :class="{ 'is-terminal': chainPosKey(c.chain_position) === 'terminal' }">
+                <div class="cc-head">
+                  <div class="cc-name">
+                    <span class="cc-rank">#{{ i + 1 }}</span>
+                    <b :class="{ 'stock-link': c.code }" @click="goStock(c.code)">{{ c.name }}</b><span class="mono cc-code">{{ c.code }}</span>
+                  </div>
+                  <span class="cc-action" :class="actionClass(c.action)">{{ c.action || '关注' }}</span>
+                </div>
+                <div class="cc-tags">
+                  <span v-if="c.chain_position" class="cc-tag cp" :class="'cp-' + chainPosKey(c.chain_position)">{{ c.chain_position }}</span>
+                  <span v-if="c.tier" class="cc-tag tier" :class="'tier-' + tierKey(c.tier)">{{ c.tier }}</span>
+                  <span class="cc-tag conv" :class="'conv-' + impKey(c.conviction)">信心 {{ c.conviction || '-' }}</span>
+                  <span class="cc-tag" v-if="c.horizon">{{ c.horizon }}</span>
+                  <span class="cc-tag up" :class="upsideClass(c.upside)" v-if="c.upside">空间 {{ c.upside }}</span>
+                </div>
+                <div class="cc-prices">
+                  <div><span>现价</span><b class="mono">{{ c.current ?? '-' }}</b></div>
+                  <div><span>买入区间</span><b class="mono">{{ c.entry || '-' }}</b></div>
+                  <div><span>目标价</span><b class="mono">{{ c.target ?? '-' }}</b></div>
+                  <div><span>止损</span><b class="mono">{{ c.stop || '-' }}</b></div>
+                </div>
+                <div class="cc-row" v-if="c.catalyst"><span>催化</span><p>{{ c.catalyst }}</p></div>
+                <div class="cc-row" v-if="c.logic"><span>逻辑</span><p>{{ c.logic }}</p></div>
+                <div class="cc-row risk" v-if="c.risk"><span>风险</span><p>{{ c.risk }}</p></div>
+                <button class="op-btn sm cc-add" @click="addWatch(c.code, c.name)">+ 自选</button>
+              </div>
+            </div>
+            <div v-else class="empty-tip">本次分析未生成明确的操作建议（研报样本不足或解析失败，可重新分析）。</div>
+
+            <div class="panel" v-if="(decision.watch || []).length">
+              <h4>👀 次选关注</h4>
+              <div class="chips">
+                <span v-for="(w, i) in decision.watch" :key="i" class="kp-chip">{{ w }}</span>
+              </div>
+            </div>
+            <div class="panel notes-panel" v-if="decision.notes">
+              <h4>📝 组合与纪律</h4>
+              <p class="para">{{ decision.notes }}</p>
+            </div>
+          </div>
+
+
 
           <!-- 近期动态（产业链最近的新增信息/边际变化） -->
           <div v-if="activeTab === 'recent'">
@@ -442,6 +516,8 @@
             </div>
             <div v-else class="empty-tip">近期研报中暂未提取到明确的新增产业逻辑/边际变化（可重新分析或等当日研报增量入库后再看）。</div>
           </div>
+
+
 
           <!-- 成本构成（分层树状卡片 + 逐层下钻 + 叶子挂多只个股）-->
           <div v-if="activeTab === 'cost'">
@@ -493,10 +569,7 @@
                 </tbody>
               </table>
             </div>
-          </div>
-
-          <!-- 细分环节 -->
-          <div v-if="activeTab === 'segments'">
+<!-- 细分环节（按卡脖子评分） -->
             <h4>🔗 核心环节拆解</h4>
             <p class="cost-hint">按「卡脖子评分」从高到低排列，越靠前越是产业链的瓶颈核心环节。</p>
             <div class="seg-grid">
@@ -516,10 +589,85 @@
               </div>
             </div>
             <div v-if="!(res.key_segments || []).length" class="empty-tip">暂无环节数据</div>
+
           </div>
 
-          <!-- 竞争格局（国内 + 海外排行榜） -->
-          <div v-if="activeTab === 'landscape'">
+
+
+          <!-- 产业链分层（上中下游 → 细分环节 → 标的） -->
+          <div v-if="activeTab === 'chain'">
+            <h4>🧬 上中下游标的拆解</h4>
+            <div class="chain-wrap" v-if="supplyChain.length">
+              <div class="chain-seg" v-for="(seg, si) in supplyChain" :key="si">
+                <div class="chain-seg-head" :class="'cs-' + si">
+                  <span class="cs-tag">{{ seg.segment }}</span>
+                  <span class="cs-desc">{{ seg.desc }}</span>
+                </div>
+                <div class="chain-link" v-for="(lk, li) in (seg.links || [])" :key="li">
+                  <div class="cl-name">{{ lk.name }}<span v-if="lk.note" class="cl-note">{{ lk.note }}</span></div>
+                  <div class="cl-stocks">
+                    <div class="cl-stock" v-for="(s, ci) in (lk.stocks || [])" :key="ci" :data-scode="s.code || s.name">
+                      <div class="cls-main">
+                        <b class="cls-name" :class="{ 'stock-link': s.code }" @click="goStock(s.code)">{{ s.name || qOf(s.code).name }}</b>
+                        <span class="cls-code mono" v-if="s.code">{{ s.code }}</span>
+                        <span class="cls-price mono" v-if="qOf(s.code).price">¥{{ qOf(s.code).price }}</span>
+                        <button v-if="s.code" class="op-btn xs" @click="addWatch(s.code, s.name || qOf(s.code).name)">+自选</button>
+                      </div>
+                      <div class="cls-role" v-if="s.role">{{ s.role }}</div>
+                      <div class="cls-share" v-if="s.share || s.tier_share">
+                        <span class="cls-share-item" v-if="s.share"><i>份额</i>{{ s.share }}</span>
+                        <span class="cls-share-item tier" v-if="s.tier_share"><i>高/中低端</i>{{ s.tier_share }}</span>
+                      </div>
+                    </div>
+                    <div v-if="!(lk.stocks || []).length" class="cls-empty">暂无标的</div>
+                  </div>
+                </div>
+                <div v-if="!(seg.links || []).length" class="empty-tip">暂无该段数据</div>
+              </div>
+            </div>
+            <div v-else class="empty-tip">研报中未提取到明确的上中下游拆解数据</div>
+<!-- 链主链路 · 供应商与份额 -->
+            <h4>🔗 链主链路 · 供应商与份额</h4>
+            <p class="cost-hint">以主导整条产业链需求与利润分配的「链主」（如光模块的英伟达、谷歌）为锚，沿其需求链路逐环节拆出供应商及对该链主的供货份额。</p>
+            <div class="cm-wrap" v-if="chainMasters.length">
+              <div class="cm-master" v-for="(m, mi) in chainMasters" :key="mi">
+                <div class="cm-head">
+                  <span class="cm-name">{{ m.name }}</span>
+                  <span class="cm-country" v-if="m.country">{{ m.country }}</span>
+                  <span class="cm-role" v-if="m.role">{{ m.role }}</span>
+                </div>
+                <p class="cm-demand" v-if="m.demand">{{ m.demand }}</p>
+                <div class="cm-links">
+                  <div class="cm-link" v-for="(lk, li) in (m.links || [])" :key="li">
+                    <div class="cm-link-head">
+                      <span class="cm-seg">{{ lk.segment }}</span>
+                      <span class="cm-note" v-if="lk.note">{{ lk.note }}</span>
+                    </div>
+                    <div class="cm-suppliers">
+                      <div class="cm-supplier" v-for="(s, si) in (lk.suppliers || [])" :key="si" :data-scode="s.code || s.name">
+                        <div class="cms-main">
+                          <b class="cms-name" :class="{ 'stock-link': s.code }" @click="goStock(s.code)">{{ s.name || qOf(s.code).name }}</b>
+                          <span class="cms-country" v-if="s.country">{{ s.country }}</span>
+                          <span class="cms-code mono" v-if="s.code">{{ s.code }}</span>
+                          <span class="cms-price mono" v-if="qOf(s.code).price">¥{{ qOf(s.code).price }}</span>
+                          <button v-if="s.code" class="op-btn xs" @click="addWatch(s.code, s.name || qOf(s.code).name)">+自选</button>
+                        </div>
+                        <div class="cms-bottom">
+                          <span class="cms-share" v-if="s.share"><i>供货份额</i>{{ s.share }}</span>
+                          <span class="cms-role" v-if="s.role">{{ s.role }}</span>
+                        </div>
+                      </div>
+                      <div v-if="!(lk.suppliers || []).length" class="cls-empty">暂无供应商</div>
+                    </div>
+                  </div>
+                  <div v-if="!(m.links || []).length" class="empty-tip">暂无该链主的链路数据</div>
+                </div>
+              </div>
+            </div>
+            <div v-else class="empty-tip">研报中未提取到明确的链主链路数据</div>
+
+
+<!-- 竞争格局 · 国内外排行 -->
             <h4>🏆 竞争格局 · 国内外排行</h4>
             <p class="para" v-if="landscape && landscape.summary" style="margin-bottom:16px">{{ landscape.summary }}</p>
             <div class="rank-grid" v-if="landscape">
@@ -561,83 +709,53 @@
               </div>
             </div>
             <div v-else class="empty-tip">研报中未提取到明确的竞争格局数据</div>
-          </div>
 
-          <!-- 产业链分层（上中下游 → 细分环节 → 标的） -->
-          <div v-if="activeTab === 'chain'">
-            <h4>🧬 上中下游标的拆解</h4>
-            <div class="chain-wrap" v-if="supplyChain.length">
-              <div class="chain-seg" v-for="(seg, si) in supplyChain" :key="si">
-                <div class="chain-seg-head" :class="'cs-' + si">
-                  <span class="cs-tag">{{ seg.segment }}</span>
-                  <span class="cs-desc">{{ seg.desc }}</span>
-                </div>
-                <div class="chain-link" v-for="(lk, li) in (seg.links || [])" :key="li">
-                  <div class="cl-name">{{ lk.name }}<span v-if="lk.note" class="cl-note">{{ lk.note }}</span></div>
-                  <div class="cl-stocks">
-                    <div class="cl-stock" v-for="(s, ci) in (lk.stocks || [])" :key="ci">
-                      <div class="cls-main">
-                        <b class="cls-name">{{ s.name || qOf(s.code).name }}</b>
-                        <span class="cls-code mono" v-if="s.code">{{ s.code }}</span>
-                        <span class="cls-price mono" v-if="qOf(s.code).price">¥{{ qOf(s.code).price }}</span>
-                        <button v-if="s.code" class="op-btn xs" @click="addWatch(s.code, s.name || qOf(s.code).name)">+自选</button>
-                      </div>
-                      <div class="cls-role" v-if="s.role">{{ s.role }}</div>
-                      <div class="cls-share" v-if="s.share || s.tier_share">
-                        <span class="cls-share-item" v-if="s.share"><i>份额</i>{{ s.share }}</span>
-                        <span class="cls-share-item tier" v-if="s.tier_share"><i>高/中低端</i>{{ s.tier_share }}</span>
-                      </div>
-                    </div>
-                    <div v-if="!(lk.stocks || []).length" class="cls-empty">暂无标的</div>
-                  </div>
-                </div>
-                <div v-if="!(seg.links || []).length" class="empty-tip">暂无该段数据</div>
+
+<!-- 价值量迁移 -->
+            <!-- 价值量迁移 -->
+            <div class="panel value-mig" v-if="valueMigration && (valueMigration.trend || valueMigration.to)">
+              <h4>🔀 价值量迁移 · 未来瓶颈在哪</h4>
+              <div class="vm-flow" v-if="valueMigration.from || valueMigration.to">
+                <span class="vm-node from">{{ valueMigration.from || '—' }}</span>
+                <span class="vm-arrow">➜</span>
+                <span class="vm-node to">{{ valueMigration.to || '—' }}</span>
               </div>
+              <p class="para" v-if="valueMigration.trend">{{ valueMigration.trend }}</p>
+              <div class="vm-benef" v-if="valueMigration.beneficiary">🎯 受益：{{ valueMigration.beneficiary }}</div>
             </div>
-            <div v-else class="empty-tip">研报中未提取到明确的上中下游拆解数据</div>
-          </div>
 
-          <!-- 链主链路（围绕链主拆整条链路上的供应商及份额） -->
-          <div v-if="activeTab === 'chainmaster'">
-            <h4>🔗 链主链路 · 供应商与份额</h4>
-            <p class="cost-hint">以主导整条产业链需求与利润分配的「链主」（如光模块的英伟达、谷歌）为锚，沿其需求链路逐环节拆出供应商及对该链主的供货份额。</p>
-            <div class="cm-wrap" v-if="chainMasters.length">
-              <div class="cm-master" v-for="(m, mi) in chainMasters" :key="mi">
-                <div class="cm-head">
-                  <span class="cm-name">{{ m.name }}</span>
-                  <span class="cm-country" v-if="m.country">{{ m.country }}</span>
-                  <span class="cm-role" v-if="m.role">{{ m.role }}</span>
-                </div>
-                <p class="cm-demand" v-if="m.demand">{{ m.demand }}</p>
-                <div class="cm-links">
-                  <div class="cm-link" v-for="(lk, li) in (m.links || [])" :key="li">
-                    <div class="cm-link-head">
-                      <span class="cm-seg">{{ lk.segment }}</span>
-                      <span class="cm-note" v-if="lk.note">{{ lk.note }}</span>
-                    </div>
-                    <div class="cm-suppliers">
-                      <div class="cm-supplier" v-for="(s, si) in (lk.suppliers || [])" :key="si">
-                        <div class="cms-main">
-                          <b class="cms-name">{{ s.name || qOf(s.code).name }}</b>
-                          <span class="cms-country" v-if="s.country">{{ s.country }}</span>
-                          <span class="cms-code mono" v-if="s.code">{{ s.code }}</span>
-                          <span class="cms-price mono" v-if="qOf(s.code).price">¥{{ qOf(s.code).price }}</span>
-                          <button v-if="s.code" class="op-btn xs" @click="addWatch(s.code, s.name || qOf(s.code).name)">+自选</button>
-                        </div>
-                        <div class="cms-bottom">
-                          <span class="cms-share" v-if="s.share"><i>供货份额</i>{{ s.share }}</span>
-                          <span class="cms-role" v-if="s.role">{{ s.role }}</span>
-                        </div>
-                      </div>
-                      <div v-if="!(lk.suppliers || []).length" class="cls-empty">暂无供应商</div>
+
+
+<!-- 海外催化 -> 国内卡位映射 -->
+            <!-- 海外一级催化 → 国内卡位供应商映射 -->
+            <div class="panel" v-if="overseasMapping.length">
+              <h4>🌐 海外催化 → 国内卡位映射</h4>
+              <p class="cost-hint">由海外龙头（英伟达 / 台积电等）的资本开支 / 订单 / 技术路线倒推国内最卡脖子的二阶上游供应商。</p>
+              <div class="om-list">
+                <div class="om-item" v-for="(m, i) in overseasMapping" :key="i">
+                  <div class="om-head">
+                    <span class="om-anchor">{{ m.overseas_anchor }}</span>
+                    <span class="om-cert" :class="'conv-' + impKey(m.certainty)" v-if="m.certainty">确定性 {{ m.certainty }}</span>
+                  </div>
+                  <div class="om-trans" v-if="m.transmission">{{ m.transmission }}</div>
+                  <div class="om-seg" v-if="m.domestic_segment">🔒 卡位环节：<b>{{ m.domestic_segment }}</b></div>
+                  <div class="om-cat" v-if="m.catalyst">{{ m.catalyst }}</div>
+                  <div class="om-stocks" v-if="(m.stocks || []).length">
+                    <div class="om-stock" v-for="(s, si) in m.stocks" :key="si" :data-scode="s.code || s.name">
+                      <b :class="{ 'stock-link': s.code }" @click="goStock(s.code)">{{ s.name || qOf(s.code).name }}</b>
+                      <span class="mono om-code" v-if="s.code">{{ s.code }}</span>
+                      <span class="mono om-price" v-if="qOf(s.code).price">¥{{ qOf(s.code).price }}</span>
+                      <span class="om-role" v-if="s.role">{{ s.role }}</span>
+                      <button v-if="s.code" class="op-btn xs" @click="addWatch(s.code, s.name || qOf(s.code).name)">+自选</button>
                     </div>
                   </div>
-                  <div v-if="!(m.links || []).length" class="empty-tip">暂无该链主的链路数据</div>
                 </div>
               </div>
             </div>
-            <div v-else class="empty-tip">研报中未提取到明确的链主链路数据</div>
+
           </div>
+
+
 
           <!-- 生产设备（制造所需专用设备 → 工序/厂商份额/卡脖子） -->
           <div v-if="activeTab === 'equipment'">
@@ -679,11 +797,11 @@
                   </div>
                   <div class="eq-maker-col">
                     <div class="eq-maker-head">🇨🇳 国内厂商</div>
-                    <div class="eq-maker-row" v-for="(d, di) in ((eq.makers || {}).domestic || [])" :key="'d'+di">
+                    <div class="eq-maker-row" v-for="(d, di) in ((eq.makers || {}).domestic || [])" :key="'d'+di" :data-scode="d.code || d.company">
                       <span class="rank-no dom">{{ di + 1 }}</span>
                       <div class="eq-maker-body">
                         <div class="eq-maker-name">
-                          {{ d.company || qOf(d.code).name }}
+                          <span :class="{ 'stock-link': d.code }" @click="goStock(d.code)">{{ d.company || qOf(d.code).name }}</span>
                           <span class="eq-maker-code mono" v-if="d.code">{{ d.code }}</span>
                           <span class="eq-maker-price mono" v-if="qOf(d.code).price">¥{{ qOf(d.code).price }}</span>
                           <button v-if="d.code" class="op-btn xs" @click="addWatch(d.code, d.company || qOf(d.code).name)">+自选</button>
@@ -705,32 +823,16 @@
           </div>
 
           <!-- 替代风险 -->
-          <div v-if="activeTab === 'substitution'">
-            <h4>⚠️ 赛道替代风险</h4>
-            <table class="data-table" v-if="(res.substitution_risk || []).length">
-              <thead><tr><th>模块</th><th>被替代概率</th><th>替代技术</th><th>时间窗口</th><th>投资影响</th></tr></thead>
-              <tbody>
-                <tr v-for="(r, i) in res.substitution_risk" :key="i">
-                  <td>{{ r.module }}</td>
-                  <td>{{ r.probability }}</td>
-                  <td>{{ r.tech }}</td>
-                  <td>{{ r.window }}</td>
-                  <td>{{ r.impact }}</td>
-                </tr>
-              </tbody>
-            </table>
-            <div v-else class="empty-tip">暂无替代风险数据</div>
-            <div class="panel" v-if="(res.risks || []).length" style="margin-top:20px">
-              <h4>风险提示</h4>
-              <div class="risk-item" v-for="(r, i) in res.risks" :key="i">⚠️ {{ r }}</div>
-            </div>
-          </div>
 
-          <!-- 研报库 -->
+
+          <!-- 研报与纪要 -->
           <div v-if="activeTab === 'reports'">
             <div class="reports-head">
-              <h4>📄 研报库（{{ filteredReports.length }}<span v-if="filteredReports.length !== (report.reports || []).length"> / {{ (report.reports || []).length }}</span> 篇）</h4>
-              <div class="rep-filters">
+              <div class="rb-toggle">
+                <button :class="{active: rbTab==='reports'}" @click="rbTab='reports'">📄 研报库（{{ filteredReports.length }}<span v-if="filteredReports.length !== (report.reports || []).length"> / {{ (report.reports || []).length }}</span>）</button>
+                <button :class="{active: rbTab==='blog'}" @click="rbTab='blog'">📋 调研纪要（{{ blogArticles.length }}）</button>
+              </div>
+              <div v-if="rbTab==='reports'" class="rep-filters">
                 <select v-model="repOrg" class="rep-sel">
                   <option value="">全部机构</option>
                   <option v-for="o in reportOrgs" :key="o.name" :value="o.name">{{ o.name }}（{{ o.count }}）</option>
@@ -746,7 +848,7 @@
                 <button v-if="repOrg || repDays" class="op-btn xs rep-clear" @click="repOrg=''; repDays=''">清除</button>
               </div>
             </div>
-            <div class="report-list">
+            <div v-if="rbTab==='reports'" class="report-list">
               <div v-if="!filteredReports.length" class="empty-tip">没有符合筛选条件的研报。</div>
               <div class="report-item" v-for="(r, i) in filteredReports" :key="i">
                 <div class="ri-left">
@@ -765,15 +867,7 @@
                 </div>
               </div>
             </div>
-          </div>
-
-          <!-- 调研纪要（机构荐股/知识星球博客，与东财研报分开展示） -->
-          <div v-if="activeTab === 'blog'">
-            <div class="reports-head">
-              <h4>📋 调研纪要（{{ blogArticles.length }} 篇）</h4>
-              <span class="cost-hint" style="font-size:12px;color:#999">来自机构荐股数据库（知识星球调研纪要），已并入精读分析</span>
-            </div>
-            <div class="report-list">
+            <div v-else class="report-list">
               <div v-if="!blogArticles.length" class="empty-tip">本主题暂无命中的调研纪要。</div>
               <div class="report-item" v-for="(r, i) in blogArticles" :key="i">
                 <div class="ri-left">
@@ -781,55 +875,6 @@
                   <div class="ri-meta">{{ r.org }} · {{ r.date }}<span v-if="r.source && r.source !== '机构荐股'"> · {{ r.source }}</span></div>
                 </div>
               </div>
-            </div>
-          </div>
-
-          <!-- 估值建议 -->
-          <div v-if="activeTab === 'valuation'">
-            <div class="panel" v-if="res.target_price">
-              <h4>🎯 整体目标价 / 估值中枢</h4>
-              <p class="para">{{ res.target_price }}</p>
-            </div>
-            <div class="panel" v-if="productTargets.length" style="margin-bottom:18px">
-              <h4>📦 整机 / 产品目标价</h4>
-              <table class="data-table">
-                <thead><tr><th>产品</th><th>当前均价</th><th>价格趋势</th><th>目标/展望</th><th>依据</th></tr></thead>
-                <tbody>
-                  <tr v-for="(p, i) in productTargets" :key="i">
-                    <td><b>{{ p.product }}</b></td>
-                    <td class="mono">{{ p.current_price || '-' }}</td>
-                    <td>{{ p.price_trend || '-' }}</td>
-                    <td class="mono">{{ p.target_price || '-' }}</td>
-                    <td>{{ p.note || '-' }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <div v-if="(res.target_prices || []).length">
-              <h4>💲 重点标的目标价</h4>
-              <table class="data-table">
-                <thead><tr><th>公司</th><th>现价</th><th>目标价</th><th>空间</th></tr></thead>
-                <tbody>
-                  <tr v-for="(t, i) in res.target_prices" :key="i">
-                    <td>{{ t.name }}</td>
-                    <td class="mono">{{ t.current ?? '-' }}</td>
-                    <td class="mono">{{ t.target ?? '-' }}</td>
-                    <td class="mono" :class="upsideClass(t.upside)">{{ t.upside || '-' }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <div class="panel" v-if="res.valuation" style="margin-top:18px">
-              <h4>📐 估值全景</h4>
-              <p class="para">{{ res.valuation }}</p>
-            </div>
-            <div class="panel" v-if="res.leader_gap">
-              <h4>📏 与龙头差距</h4>
-              <p class="para">{{ res.leader_gap }}</p>
-            </div>
-            <div class="panel">
-              <h4>💡 投资建议</h4>
-              <p class="para">{{ res.summary || '暂无' }}</p>
             </div>
           </div>
         </div>
@@ -905,12 +950,13 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { research, startTracking } from '../stores/research'
 
 const route = useRoute()
+const router = useRouter()
 import BomNode from '../components/BomNode.vue'
 import { useWatchlistStore } from '../stores/watchlist'
 
@@ -918,12 +964,33 @@ const wl = useWatchlistStore()
 function addWatch(code, name) {
   if (code && !wl.isInWatchlist(code)) wl.addToWatchlist({ code, name })
 }
+// 不加自选也能点开看个股详情
+function goStock(code) { if (code) window.open(router.resolve(`/stock/${code}`).href, '_blank') }
 
 const keyword = ref('')
 const history = ref([])
+const histQuery = ref('')          // 左侧报告列表搜索词
 const currentSlug = ref('')
 const report = ref(null)
 const activeTab = ref('overview')
+const rbTab = ref('reports')  // 研报与纪要 toggle
+
+// 左侧报告列表搜索：按主题名 / 关键词 / 检索关键词清单模糊过滤
+const filteredHistory = computed(() => {
+  const q = histQuery.value.trim().toLowerCase()
+  if (!q) return history.value
+  return history.value.filter(h => {
+    const hay = [h.display_name, h.keyword, ...(h.keywords || [])]
+      .filter(Boolean).join(' ').toLowerCase()
+    return hay.includes(q)
+  })
+})
+
+// 页面级「最新更新时间」：所有报告中最近一次更新，标题区展示数据时效
+const latestUpdate = computed(() => {
+  const ts = history.value.map(h => h.updated_at || h.created_at).filter(Boolean).sort().pop()
+  return ts || ''
+})
 
 const errorMsg = ref('')
 const openedText = reactive({})
@@ -984,6 +1051,52 @@ const bottleneckStocks = computed(() => res.value.bottleneck_stocks || [])
 const valueMigration = computed(() => res.value.value_migration || null)
 const overseasMapping = computed(() => res.value.overseas_mapping || [])
 function qOf(code) { return stockInfoMap.value[code] || {} }
+
+// ── 报告内个股定位搜索 ──────────────────────────────────────────────
+// 把整份报告里散落在各标签的个股建成索引（code/name → 出现的标签与环节），
+// 输入股名/代码即可列出它在产业链里的所有出现位置，点击跳转并高亮闪烁。
+const reportQuery = ref('')
+const stockIndex = computed(() => {
+  if (!report.value) return []
+  const map = new Map()
+  const add = (code, name, tab, tabLabel, ctx) => {
+    name = (name || qOf(code).name || '').trim()
+    const key = (code || name || '').trim()
+    if (!key) return
+    let e = map.get(key)
+    if (!e) { e = { code: (code || '').trim(), name, hits: [] }; map.set(key, e) }
+    if (!e.name && name) e.name = name
+    if (!e.hits.some(h => h.tab === tab && h.ctx === ctx)) e.hits.push({ tab, tabLabel, ctx })
+  }
+  ;(buyCandidates.value || []).forEach(c => add(c.code, c.name, 'decision', '明日决策', c.chain_position || c.tier || '候选标的'))
+  ;(topPicks.value || []).forEach(t => add(t.code, t.name, 'decision', '明日决策', '首选'))
+  ;(bottleneckStocks.value || []).forEach(s => add(s.code, s.name, 'bottleneck', '瓶颈卡位', s.segment || '卡脖子个股'))
+  ;(overseasMapping.value || []).forEach(m => (m.stocks || []).forEach(s => add(s.code, s.name, 'bottleneck', '瓶颈卡位', m.domestic_segment || '海外映射')))
+  ;(supplyChain.value || []).forEach(seg => (seg.links || []).forEach(lk => (lk.stocks || []).forEach(s => add(s.code, s.name, 'chain', '产业链分层', `${seg.segment || ''}${lk.name ? ' · ' + lk.name : ''}`))))
+  ;(chainMasters.value || []).forEach(m => (m.links || []).forEach(lk => (lk.suppliers || []).forEach(s => add(s.code, s.name, 'chainmaster', '链主链路', lk.segment || m.name || ''))))
+  ;(equipmentList.value || []).forEach(eq => ((eq.makers || {}).domestic || []).forEach(d => add(d.code, d.company, 'equipment', '生产设备', eq.name || '')))
+  ;(res.value.target_prices || []).forEach(t => add(t.code, t.name, 'valuation', '估值建议', '目标价'))
+  return [...map.values()]
+})
+const searchResults = computed(() => {
+  const q = reportQuery.value.trim().toLowerCase()
+  if (!q) return []
+  return stockIndex.value
+    .filter(e => (e.name && e.name.toLowerCase().includes(q)) || (e.code && e.code.includes(q)))
+    .slice(0, 30)
+})
+async function gotoStock(e, tab) {
+  activeTab.value = tab
+  await nextTick()
+  const sel = e.code || e.name
+  const el = document.querySelector(`[data-scode="${(sel || '').replace(/"/g, '')}"]`)
+  if (el) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    el.classList.add('scode-flash')
+    setTimeout(() => el.classList.remove('scode-flash'), 1700)
+  }
+}
+function clearReportSearch() { reportQuery.value = '' }
 
 // 个股评分榜：百分比格式化(+/-，缺值显 -)、涨跌色阶、估值判定色
 function fmtPct(v) {
@@ -1089,17 +1202,11 @@ const tabs = [
   // 深度分析
   { id: '__sep1', sep: true },
   { id: 'cost',         label: '成本构成' },
-  { id: 'segments',     label: '细分环节' },
-  { id: 'landscape',    label: '竞争格局' },
-  { id: 'chain',        label: '产业链分层' },
-  { id: 'chainmaster',  label: '链主链路' },
+  { id: 'chain',        label: '产业链链路' },
   { id: 'equipment',    label: '生产设备' },
-  { id: 'substitution', label: '替代风险' },
   // 原始数据
   { id: '__sep2', sep: true },
-  { id: 'reports',      label: '研报库' },
-  { id: 'blog',         label: '调研纪要' },
-  { id: 'valuation',    label: '估值建议' },
+  { id: 'reports',      label: '研报与纪要' },
 ]
 
 const res = computed(() => report.value?.result || {})
@@ -1281,6 +1388,21 @@ onMounted(async () => {
 }
 .new-btn:hover { background: var(--bg-hover); }
 .hist-title { font-size: 11px; color: var(--text-3); letter-spacing: .05em; margin-bottom: 8px; text-transform: uppercase; }
+
+/* 报告列表搜索框 */
+.hist-search { position: relative; margin-bottom: 10px; }
+.hist-search-input {
+  width: 100%; box-sizing: border-box; padding: 7px 26px 7px 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated);
+  color: var(--text-1); font-size: 13px; outline: none;
+}
+.hist-search-input:focus { border-color: var(--accent); }
+.hist-search-input::-webkit-search-cancel-button { display: none; }
+.hist-search-clear {
+  position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+  cursor: pointer; color: var(--text-3); font-size: 16px; line-height: 1; user-select: none;
+}
+.hist-search-clear:hover { color: var(--text-1); }
 .hist-empty { font-size: 13px; color: var(--text-3); padding: 12px 4px; }
 .hist-item {
   display: flex; align-items: center; justify-content: space-between;
@@ -1291,7 +1413,7 @@ onMounted(async () => {
 .hist-item--err { border-left: 3px solid rgba(239,68,68,.5); padding-left: 8px; }
 .hist-err-badge { color: #ef4444; font-size: 11px; margin-right: 3px; }
 .hist-err-stage { font-size: 11px; color: #ef4444; margin-top: 2px; opacity: .85; }
-.hist-kw { font-weight: 600; font-size: 14px; }
+.hist-kw { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hist-meta { font-size: 11px; color: var(--text-3); margin-top: 3px; }
 .hist-actions { display: flex; gap: 2px; opacity: 0; transition: .15s; }
 .hist-item:hover .hist-actions { opacity: 1; }
@@ -1309,6 +1431,8 @@ onMounted(async () => {
 .hero-text h2 { margin: 0 0 6px; font-size: 22px; }
 .hero-sub { color: var(--text-3); font-size: 13px; line-height: 1.7; margin: 0; max-width: 760px; }
 .hero-sub b { color: var(--text-2); font-weight: 600; }
+.hero-upt { color: var(--text-3); font-size: 13px; margin: 6px 0 0; }
+.hero-upt b { color: var(--text-2); font-weight: 600; }
 
 /* 后台分析中：仅一行极简徽标，进度条本身只在后台/全局完成提醒里展示 */
 .hero-running {
@@ -1327,7 +1451,63 @@ onMounted(async () => {
 .board-head { display: flex; justify-content: space-between; align-items: flex-start; padding: 20px 24px; border-bottom: 1px solid var(--border); background: var(--bg-elevated); }
 .board-head h3 { margin: 0; font-size: 18px; }
 .round-tag { display: inline-block; margin: 0 4px; padding: 1px 7px; border-radius: 6px; background: var(--accent); color: #fff; font-size: 11px; }
-.board-ops { display: flex; gap: 8px; }
+.board-ops { display: flex; gap: 8px; align-items: center; }
+
+/* 报告内个股定位搜索 */
+.board-search { position: relative; display: flex; align-items: center; }
+.bs-icon { position: absolute; left: 9px; font-size: 12px; pointer-events: none; opacity: .7; }
+.bsearch-input {
+  width: 200px; box-sizing: border-box; padding: 7px 26px 7px 28px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-surface);
+  color: var(--text-1); font-size: 13px; outline: none; transition: width .2s, border-color .15s;
+}
+.bsearch-input:focus { border-color: var(--accent); width: 240px; }
+.bsearch-input::-webkit-search-cancel-button { display: none; }
+.bsearch-clear {
+  position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+  cursor: pointer; color: var(--text-3); font-size: 16px; line-height: 1; user-select: none;
+}
+.bsearch-clear:hover { color: var(--text-1); }
+.bsearch-pop {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 30;
+  width: 340px; max-width: 86vw; max-height: 60vh; overflow-y: auto;
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0,0,0,.22); padding: 6px;
+}
+.bsr-item { padding: 8px 8px 10px; border-bottom: 1px solid var(--border); }
+.bsr-item:last-child { border-bottom: none; }
+.bsr-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.bsr-head b { font-size: 14px; }
+.bsr-code { font-size: 11px; color: var(--text-3); }
+.bsr-hits { display: flex; flex-wrap: wrap; gap: 6px; }
+.bsr-chip {
+  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+  padding: 3px 9px; border: 1px solid var(--border); border-radius: 14px;
+  background: var(--bg-elevated); color: var(--text-2); font-size: 12px;
+}
+.bsr-chip:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
+.bsr-tab { font-weight: 600; }
+.bsr-ctx { color: var(--text-3); font-size: 11px; }
+.bsr-chip:hover .bsr-ctx { color: var(--accent); }
+.bsr-empty { padding: 14px 10px; font-size: 13px; color: var(--text-3); text-align: center; }
+
+/* 搜索定位高亮闪烁（JS 临时加在目标行/卡片上） */
+.scode-flash {
+  animation: scode-flash-kf 1.7s ease-out;
+  border-radius: 8px;
+}
+@keyframes scode-flash-kf {
+  0%, 35% { box-shadow: 0 0 0 2px var(--accent) inset, 0 0 0 3px rgba(59,130,246,.35); background: rgba(59,130,246,.12); }
+  100% { box-shadow: 0 0 0 0 transparent; background: transparent; }
+}
+
+@media (max-width: 768px) {
+  .board-head { flex-direction: column; gap: 12px; }
+  .board-search { flex: 1; }
+  .bsearch-input, .bsearch-input:focus { width: 100%; }
+  .board-ops { width: 100%; }
+  .bsearch-pop { width: 100%; max-width: none; left: 0; right: 0; }
+}
 
 /* 明日决策 */
 .decision-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
@@ -1534,9 +1714,12 @@ onMounted(async () => {
 .rep-sel:focus { outline: none; border-color: var(--accent); }
 .rep-sel-sm { max-width: 130px; }
 .rep-clear { align-self: center; }
+.rb-toggle { display: inline-flex; gap: 4px; background: var(--bg-elevated); padding: 3px; border-radius: 9px; border: 1px solid var(--border); }
+.rb-toggle button { padding: 6px 14px; border: none; background: transparent; color: var(--text-2); cursor: pointer; font-size: 13px; border-radius: 6px; font-weight: 600; transition: all .15s; }
+.rb-toggle button.active { background: var(--accent); color: #fff; }
 
 .report-list { display: flex; flex-direction: column; gap: 10px; }
-.report-item { display: flex; justify-content: space-between; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elevated); }
+.report-item { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elevated); }
 .ri-title { font-weight: 500; font-size: 14px; }
 .ri-meta { color: var(--text-3); font-size: 12px; margin-top: 5px; }
 .ri-text { margin-top: 10px; padding: 10px; background: var(--bg-surface); border-radius: 8px; font-size: 12px; line-height: 1.7; color: var(--text-2); white-space: pre-wrap; max-height: 260px; overflow-y: auto; }
@@ -1672,6 +1855,11 @@ onMounted(async () => {
   /* tab 栏横向滚动 */
   .tab-bar { padding: 10px 12px; }
 
+  /* 主体内容与卡片内边距收窄 */
+  .tab-body { padding: 14px 12px; }
+  .panel { padding: 14px; }
+  .reboard-progress { padding: 9px 12px; }
+
   /* 固定列网格全部折叠 */
   .rec-grid, .seg-grid, .points-grid, .cand-grid { grid-template-columns: 1fr; }
   .rec-metrics { grid-template-columns: repeat(3, 1fr); }
@@ -1759,6 +1947,9 @@ onMounted(async () => {
 .om-stock { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 6px 10px; background: #fff; border: 1px solid #eef0f4; border-radius: 8px; }
 .om-code { color: #6b7280; font-size: 12px; }
+/* 点个股名称直接看详情，无需先加自选 */
+.stock-link { cursor: pointer; transition: color .15s; }
+.stock-link:hover { color: var(--accent); text-decoration: underline; }
 .om-price { color: #dc2626; font-size: 12px; }
 .om-role { font-size: 12px; color: #6b7280; }
 

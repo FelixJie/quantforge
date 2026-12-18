@@ -123,7 +123,7 @@
 
     <!-- ── Intraday modal ─────────────────────────────────────────────── -->
     <div v-if="intradayDate" class="intraday-overlay" @click.self="intradayDate=null">
-      <div class="intraday-modal">
+      <div class="intraday-modal sheet-on-mobile">
         <div class="intraday-head">
           <div class="intraday-title">
             <span class="iday-name">{{ pred.name }}</span>
@@ -665,7 +665,7 @@ onMounted(() => {
 .tbl-title { font-size: 13px; font-weight: 600; color: var(--text-1); }
 .tbl-note  { font-size: 11px; color: var(--text-3); }
 
-.daily-wrap { overflow-y: auto; max-height: 500px; }
+.daily-wrap { overflow-y: auto; overflow-x: auto; max-height: 500px; }
 .daily-tbl  { width: 100%; border-collapse: collapse; font-size: 12px; }
 .daily-tbl th {
   position: sticky; top: 0; background: var(--bg-elevated);
@@ -747,9 +747,12 @@ onMounted(() => {
   .sb-progress   { grid-column: 1 / -1; }
   .vd-header-meta { display: none; }
 }
-@media (max-width: 600px) {
+@media (max-width: 768px) {
   .vd-wrap { padding: 12px; }
   .status-banner { grid-template-columns: 1fr; }
   .sb-pct { font-size: 28px; }
+  /* 图表头部/分时弹层头部窄屏换行 */
+  .chart-hd { flex-wrap: wrap; }
+  .intraday-head { flex-wrap: wrap; }
 }
 </style>

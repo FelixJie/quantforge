@@ -1,0 +1,342 @@
+"""虚拟盘账本单元测试(paper.py)。
+
+用 dict 内存 store monkeypatch db_cache,隔离真实 DB。
+覆盖:费用/sizing/买卖执行/加权均价/盈亏/重置。
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+
+import pytest
+
+from quantforge.quant import paper as P
+
+
+# ──────────────────────────── fake db_cache ────────────────────────────
+
+class _Store:
+    def __init__(self):
+        self.d: dict[str, object] = {}
+    def get(self, key, ttl_seconds=None):
+        return self.d.get(key)
+    def set(self, key, data, ttl_seconds=None, category=None):
+        self.d[key] = data
+        return True
+
+@pytest.fixture(autouse=True)
+def _patch_db(monkeypatch):
+    store = _Store()
+    monkeypatch.setattr("quantforge.data.storage.db_cache", store)
+    # paper 内部是 `from quantforge.data.storage import db_cache` 的 lazy import,
+    # monkeypatch 模块属性即可覆盖每次重新 import 拿到的对象。
+    monkeypatch.setattr("quantforge.quant.paper.db_cache", store, raising=False)
+    return store
+
+
+def _unfreeze(state: dict, code: str) -> None:
+    """把某仓位所有 lot 的 date 改成远古日期,模拟 T+1 解冻(可卖)。"""
+    pos = state["positions"][code]
+    P._migrate_position(pos)
+    for lot in pos["lots"]:
+        lot["date"] = "2000-01-01"
+
+
+# ──────────────────────────── 费用 ────────────────────────────
+
+def test_commission_min_floor():
+    # 1 手 × 5 元 = 500 元成交额 × 0.01% = 0.05 -> 最低 5 元
+    assert P._commission(500) == 5.0
+
+def test_commission_normal():
+    # 1万成交额 × 0.01% = 1 元 -> 1 < 5 -> 5
+    assert P._commission(10_000) == 5.0
+    # 10万成交额 × 0.01% = 10 元
+    assert P._commission(100_000) == pytest.approx(10.0)
+
+def test_stamp_duty():
+    assert P._stamp_duty(100_000) == pytest.approx(50.0)
+
+
+# ──────────────────────────── sizing ────────────────────────────
+
+def test_volume_basic():
+    # 权益 100万,买 10 止 9.4 -> 风险 1万/股差 0.6 = 16666 股;但 max_pos 10% cap=10000
+    v = P.compute_volume(1_000_000, 10.0, 9.4, 1_000_000)
+    assert v == 10000  # 被 max_pos_pct(10%) 截断
+    assert v % P.LOT == 0
+
+def test_volume_risk_based_when_pos_pct_loose():
+    # 放宽 max_pos 到 20% -> 风险主导 16600
+    v = P.compute_volume(1_000_000, 10.0, 9.4, 1_000_000, max_pos_pct=0.20)
+    assert v == 16600
+
+def test_volume_invalid_stop_above_buy():
+    assert P.compute_volume(1_000_000, 10.0, 10.5, 1_000_000) == 0
+
+def test_volume_stop_equals_buy():
+    assert P.compute_volume(1_000_000, 10.0, 10.0, 1_000_000) == 0
+
+def test_volume_cash_cap_limits():
+    # 现金只够 5000 元,买 10 元 -> 5000/10=500 股,但留 5% 缓冲 -> 0(不够 1 手上限内)
+    # 实际 max_by_cash = floor(5000*0.95/10) = 475 -> 400 股 -> min(16600, 400, 100000)=400
+    v = P.compute_volume(1_000_000, 10.0, 9.4, 5000)
+    assert v == 400
+
+def test_volume_pos_pct_cap():
+    # max_pos 0.10 -> 权益 100万 × 0.10 / 10 = 10000 股;风险给 16600 -> cap 到 10000
+    v = P.compute_volume(1_000_000, 10.0, 9.4, 1_000_000,
+                         max_pos_pct=0.10)
+    assert v == 10000
+
+def test_volume_no_pos_cap_risk_based():
+    # max_pos 1.0(取消单票上限)-> 风险等额主导 16600(仅受现金约束)
+    v = P.compute_volume(1_000_000, 10.0, 9.4, 1_000_000, max_pos_pct=1.0)
+    assert v == 16600
+
+def test_volume_too_small_returns_zero():
+    # 风险预算极小算不出 1 手
+    v = P.compute_volume(100, 10.0, 9.4, 100)
+    assert v == 0
+
+
+# ──────────────────────────── init ────────────────────────────
+
+def test_init_portfolio_resets():
+    s = P.init_portfolio(500_000)
+    assert s["status"] == "running"
+    assert s["cash"] == 500_000
+    assert s["positions"] == {}
+    assert s["realized_pnl"] == 0.0
+    # 再 init 应清空(模拟已有持仓后重置)
+    s["positions"]["600519"] = {"volume": 100}
+    P.save_portfolio(s)
+    s2 = P.init_portfolio(500_000)
+    assert s2["positions"] == {}
+    assert P.load_trades() == []
+
+
+# ──────────────────────────── buy ────────────────────────────
+
+def test_execute_buy_creates_position():
+    s = P.init_portfolio(1_000_000)
+    levels = {"buy": 10.0, "stop": 9.4, "target": 11.2}
+    tr = P.execute_buy(s, "600519", "贵州茅台", 10.0, levels,
+                       sources=["screener", "momentum"], reason="breakout")
+    assert tr is not None
+    assert tr["side"] == "buy"
+    assert tr["volume"] == 10000  # max_pos 10% cap
+    pos = s["positions"]["600519"]
+    assert pos["volume"] == 10000
+    assert pos["avg_price"] == 10.0
+    assert pos["stop_price"] == 9.4
+    assert pos["target_price"] == 11.2
+    # 现金扣 = 10000×10 + 佣金 max(100000*0.0001, 5) = 100000 + 10
+    assert s["cash"] == pytest.approx(1_000_000 - 100000 - 10, rel=1e-4)
+
+def test_execute_buy_avg_price_on_add():
+    s = P.init_portfolio(1_000_000)
+    levels = {"buy": 10.0, "stop": 9.4, "target": 11.2}
+    P.execute_buy(s, "600519", "贵州茅台", 10.0, levels, volume=100)
+    # 显式 volume 加仓,加权均价 (10*100 + 11*200)/300
+    P.execute_buy(s, "600519", "贵州茅台", 11.0, levels, volume=200)
+    pos = s["positions"]["600519"]
+    assert pos["volume"] == 300
+    assert pos["avg_price"] == pytest.approx((10 * 100 + 11 * 200) / 300, rel=1e-4)
+
+def test_execute_buy_insufficient_cash_returns_none():
+    s = P.init_portfolio(1000)  # 本金只 1000
+    levels = {"buy": 100.0, "stop": 94.0, "target": 112.0}
+    # 100 元股 × sizing 风险 1万/6=1666->1600 股,需要 16万 >> 1000 现金
+    tr = P.execute_buy(s, "600519", "贵州茅台", 100.0, levels)
+    assert tr is None
+    assert "600519" not in s["positions"]
+
+def test_execute_buy_zero_price_returns_none():
+    s = P.init_portfolio(1_000_000)
+    assert P.execute_buy(s, "600519", "X", 0, {"buy": 0, "stop": 0, "target": 0}) is None
+
+
+# ──────────────────────────── sell ────────────────────────────
+
+def test_execute_sell_realizes_pnl_and_closes():
+    s = P.init_portfolio(1_000_000)
+    levels = {"buy": 10.0, "stop": 9.4, "target": 11.2}
+    P.execute_buy(s, "600519", "贵州茅台", 10.0, levels, volume=100)
+    _unfreeze(s, "600519")  # 模拟昨日买入(T+1 解冻)
+    # 卖在 11.0 -> realized = (11-10)*100 = 100
+    cash_before = s["cash"]
+    tr = P.execute_sell(s, "600519", 11.0, reason="take_profit")
+    assert tr is not None
+    assert tr["side"] == "sell"
+    assert tr["realized_pnl"] == pytest.approx(100.0, rel=1e-3)
+    assert s["realized_pnl"] == pytest.approx(100.0, rel=1e-3)
+    # 持仓清空
+    assert "600519" not in s["positions"]
+    # 现金增加 = 11*100 - 佣金(5) - 印花税(0.55) = 1100-5-0.55=1094.45
+    assert s["cash"] == pytest.approx(cash_before + 1094.45, rel=1e-4)
+
+def test_execute_sell_partial_keeps_position():
+    s = P.init_portfolio(1_000_000)
+    P.execute_buy(s, "600519", "贵州茅台", 10.0,
+                  {"buy": 10, "stop": 9.4, "target": 11.2}, volume=300)
+    _unfreeze(s, "600519")  # T+1 解冻
+    tr = P.execute_sell(s, "600519", 10.5, reason="signal", volume=100)
+    assert tr is not None
+    assert tr["volume"] == 100
+    pos = s["positions"]["600519"]
+    assert pos["volume"] == 200
+    assert pos["avg_price"] == 10.0  # 均价不变
+
+def test_execute_sell_no_position_returns_none():
+    s = P.init_portfolio(1_000_000)
+    assert P.execute_sell(s, "600519", 10.0) is None
+
+
+# ──────────────────────────── 盈亏汇总 ────────────────────────────
+
+def test_equity_and_unrealized():
+    s = P.init_portfolio(1_000_000)
+    P.execute_buy(s, "600519", "贵州茅台", 10.0,
+                  {"buy": 10, "stop": 9.4, "target": 11.2}, volume=100)
+    prices = {"600519": 11.0}
+    # equity = cash + 100*11
+    expected_cash = 1_000_000 - 1000 - 5  # 100*10=1000 turnover, commission 5
+    assert P.equity(s, prices) == pytest.approx(expected_cash + 1100, rel=1e-4)
+    # unrealized = (11-10)*100 = 100
+    assert P.unrealized_pnl(s, prices) == pytest.approx(100.0, rel=1e-4)
+
+def test_total_pnl_pct():
+    s = P.init_portfolio(1_000_000)
+    P.execute_buy(s, "600519", "贵州茅台", 10.0,
+                  {"buy": 10, "stop": 9.4, "target": 11.2}, volume=100)
+    prices = {"600519": 11.0}
+    # 浮盈 100,本金 100万 -> +0.01%
+    pct = P.total_pnl_pct(s, prices)
+    assert pct == pytest.approx(100 / 1_000_000 * 100, rel=1e-3)
+
+def test_summary_structure():
+    s = P.init_portfolio(1_000_000)
+    P.execute_buy(s, "600519", "贵州茅台", 10.0,
+                  {"buy": 10, "stop": 9.4, "target": 11.2}, volume=100)
+    summ = P.summary(s, {"600519": 10.5})
+    assert summ["status"] == "running"
+    assert summ["initial_capital"] == 1_000_000
+    assert summ["n_positions"] == 1
+    pos = summ["positions"][0]
+    assert pos["code"] == "600519"
+    assert pos["current_price"] == 10.5
+    assert pos["unrealized_pnl"] == pytest.approx(50.0, rel=1e-3)
+    assert summ["n_trades"] == 1
+    # 当日买入 -> available=0(T+1 冻结)
+    assert pos["available_volume"] == 0
+
+
+# ──────────────────────────── T+1 约束 ────────────────────────────
+
+def test_t1_buy_today_blocks_sell():
+    """当日买入不可当日卖(T+1)。"""
+    s = P.init_portfolio(1_000_000)
+    levels = {"buy": 10.0, "stop": 9.4, "target": 11.2}
+    P.execute_buy(s, "600519", "贵州茅台", 10.0, levels, volume=100)
+    # 同日卖出 -> 被 T+1 冻结
+    tr = P.execute_sell(s, "600519", 11.0, reason="take_profit")
+    assert tr is None
+    pos = s["positions"]["600519"]
+    assert pos["volume"] == 100  # 持仓未减
+
+def test_t1_sell_after_rollover():
+    """次日(lot date<today)可卖。"""
+    s = P.init_portfolio(1_000_000)
+    P.execute_buy(s, "600519", "贵州茅台", 10.0,
+                  {"buy": 10, "stop": 9.4, "target": 11.2}, volume=100)
+    _unfreeze(s, "600519")  # 模拟次日
+    tr = P.execute_sell(s, "600519", 11.0, reason="take_profit")
+    assert tr is not None
+    assert tr["volume"] == 100
+    assert "600519" not in s["positions"]
+
+def test_t1_partial_available_mixed_lots():
+    """混合 lot:昨日 100 + 今日 100 -> 只能卖 100,t1_partial=True。"""
+    s = P.init_portfolio(1_000_000)
+    levels = {"buy": 10.0, "stop": 9.4, "target": 11.2}
+    P.execute_buy(s, "600519", "贵州茅台", 10.0, levels, volume=100)  # lot1 today
+    P.execute_buy(s, "600519", "贵州茅台", 10.0, levels, volume=100)  # lot2 today
+    # lot1 解冻 -> available=100,total=200
+    s["positions"]["600519"]["lots"][0]["date"] = "2000-01-01"
+    today = _dt.date.today().isoformat()
+    assert P._available_volume(s["positions"]["600519"], today) == 100
+    # 想卖 200,只能卖 100
+    tr = P.execute_sell(s, "600519", 11.0, volume=200)
+    assert tr is not None
+    assert tr["volume"] == 100
+    assert tr["t1_partial"] is True
+    # 剩余 100(今日冻结)
+    assert s["positions"]["600519"]["volume"] == 100
+
+def test_t1_available_volume_no_lots_migrated():
+    """旧仓位无 lots -> _available_volume 视为全部可卖。"""
+    pos = {"volume": 500, "avg_price": 10.0}  # 无 lots
+    today = _dt.date.today().isoformat()
+    assert P._available_volume(pos, today) == 500
+
+def test_migrate_old_position_makes_sellable():
+    """load_portfolio 迁移旧仓位后可卖。"""
+    s = P.init_portfolio(1_000_000)
+    # 手造旧格式仓位(无 lots)
+    s["positions"]["600519"] = {
+        "code": "600519", "name": "贵州茅台", "volume": 100,
+        "avg_price": 10.0, "entry_date": "2026-08-01",
+        "stop_price": 9.4, "target_price": 11.2,
+    }
+    P.save_portfolio(s)
+    s2 = P.load_portfolio()  # 触发迁移
+    pos = s2["positions"]["600519"]
+    assert "lots" in pos
+    assert pos["lots"][0]["date"] == "2026-08-01"
+    # entry_date < today -> 可卖
+    tr = P.execute_sell(s2, "600519", 11.0, reason="signal")
+    assert tr is not None
+    assert tr["volume"] == 100
+
+
+# ──────────────────────────── 每日快照 ────────────────────────────
+
+def test_snapshot_structure():
+    s = P.init_portfolio(1_000_000)
+    P.execute_buy(s, "600519", "贵州茅台", 10.0,
+                  {"buy": 10, "stop": 9.4, "target": 11.2}, volume=100)
+    snap = P.take_snapshot(s, {"600519": 11.0})
+    assert snap["date"] == _dt.date.today().isoformat()
+    assert snap["equity"] > 1_000_000  # 浮盈使权益 > 本金
+    assert snap["n_positions"] == 1
+    assert snap["total_pnl_pct"] > 0
+    assert snap["positions"][0]["code"] == "600519"
+
+def test_snapshot_dedup_per_day():
+    """同日多次 maybe_daily_snapshot 只存一条。"""
+    s = P.init_portfolio(1_000_000)
+    first = P.maybe_daily_snapshot(s, {})
+    assert first is not None
+    n1 = len(P.load_snapshots())
+    second = P.maybe_daily_snapshot(s, {})  # 同日
+    assert second is None
+    assert len(P.load_snapshots()) == n1
+
+def test_snapshot_cap_prunes_old():
+    """超过 _MAX_SNAPSHOTS 时 maybe_daily_snapshot 截断保留最新。"""
+    # 预填 MAX 条(末条非今日)
+    snaps = [{"date": f"2025-12-{i:02d}", "equity": 1_000_000, "cash": 0,
+              "n_positions": 0, "realized_pnl": 0, "unrealized_pnl": 0,
+              "total_pnl": 0, "total_pnl_pct": 0, "positions": []}
+             for i in range(1, P._MAX_SNAPSHOTS + 1)]
+    P._save_snapshots(snaps)
+    assert len(P.load_snapshots()) == P._MAX_SNAPSHOTS
+    # 追加一条今日 -> 超 MAX -> 截断到 MAX,末条为今日
+    s = P.init_portfolio(1_000_000)
+    snap = P.maybe_daily_snapshot(s, {})
+    assert snap is not None
+    out = P.load_snapshots()
+    assert len(out) == P._MAX_SNAPSHOTS
+    assert out[-1]["date"] == _dt.date.today().isoformat()
+

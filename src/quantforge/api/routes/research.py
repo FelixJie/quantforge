@@ -134,6 +134,85 @@ def _all_failures() -> dict[str, dict]:
     return out
 
 
+# ── 僵尸中断自愈（worker 被强杀后的自动补跑） ────────────────────────────────
+# 背景：uvicorn worker 被 OOM/崩溃/强杀时，进程内 asyncio 任务连根拔起，既不走
+# done 落盘也不走 except -> _record_failure，该次分析静默消失。每日清单里的关键词
+# 次日调度器会补跑；但手动 POST 的关键词不在清单里，没有任何补偿路径（2026-08-20
+# 5G-A 实例：worker 崩溃后 facts 落盘、报告永缺，只能人工 run_keyword_once 补）。
+# 方案：①僵尸自愈清理 running 记录时，同步补写一条 reason=zombie 的持久失败记录
+# （deaths 计数跨次累加）；②队列 worker 周期扫描该类记录，把没成品、不在跑/不在
+# 队、且重试未超限的任务重新入队，自动补跑。正常失败（任务自己抛错）不自动重试。
+_ZOMBIE_RETRY_MAX = int(os.getenv("QF_RESEARCH_ZOMBIE_RETRY_MAX") or 2)
+_last_zombie_recover = 0.0   # 上次自愈扫描时刻（time.time()），限频用
+
+
+def _record_zombie(slug: str, rec: dict) -> None:
+    """僵尸 running 记录被清理时，落一条 reason=zombie 的持久失败记录。
+
+    deaths 按同 slug 历史 zombie 记录累加、requeues 沿用，供 _recover_zombie_failures
+    判断「该次中断是否已被补跑过 / 是否超重试上限」。keyword 缺失则无从补跑，跳过。
+    """
+    from quantforge.data.storage import db_cache
+    kw = str(rec.get("keyword") or "").strip()
+    if not kw:
+        return
+    try:
+        prev = _all_failures().get(slug) or {}
+        was_zombie = prev.get("reason") == "zombie"
+        deaths = int(prev.get("deaths") or 0) + 1 if was_zombie else 1
+        requeues = int(prev.get("requeues") or 0) if was_zombie else 0
+        db_cache.app_config_set(
+            f"{_TASK_FAILED_PREFIX}{slug}",
+            json.dumps({"slug": slug, "keyword": kw, "reason": "zombie",
+                        "error": "worker 崩溃/重启，任务被强杀中断（僵尸自愈）",
+                        "stage": rec.get("stage") or "",
+                        "deaths": deaths, "requeues": requeues,
+                        "failed_at": datetime.now().isoformat()},
+                       ensure_ascii=False))
+    except Exception as exc:
+        logger.debug(f"_record_zombie {slug} failed: {exc}")
+
+
+def _recover_zombie_failures() -> int:
+    """把僵尸中断（reason=zombie）且未补跑、未超限的任务重新入队，返回入队数。
+
+    跳过：已有成品文件（强杀发生在落盘之后，顺手 _clear_failure 收尾）、已在队列/
+    正在跑（等它们自然结束）、requeues 已达 _ZOMBIE_RETRY_MAX（防病态关键词反复
+    弄崩 worker 形成重跑循环）、以及该次死亡已被补跑过（deaths<=requeues）。
+    多 worker 同时扫描的竞态由 _enqueue 的 already_queued 幂等挡住，最坏多耗一次
+    重试配额，无重复执行（admission_check 兜底）。
+    """
+    from quantforge.data.storage import db_cache
+    q_slugs = {it.get("slug") for it in _get_queue()}
+    running = {s for s, _t in _RUNNING_TASKS.running_items()}
+    n = 0
+    for slug, f in _all_failures().items():
+        if f.get("reason") != "zombie":
+            continue
+        if int(f.get("requeues") or 0) >= _ZOMBIE_RETRY_MAX:
+            continue
+        if int(f.get("deaths") or 1) <= int(f.get("requeues") or 0):
+            continue
+        kw = str(f.get("keyword") or "").strip()
+        if not kw or slug in q_slugs or slug in running:
+            continue
+        if (_TASKS_DIR / f"{slug}.json").exists():
+            _clear_failure(slug)
+            continue
+        topic = _get_topic(slug)
+        r = _enqueue(kw, int(topic.get("read_limit") or 0) if topic else 0,
+                     keywords=topic.get("keywords") if topic else None)
+        if r.get("status") in ("queued", "already_queued"):
+            f["requeues"] = int(f.get("requeues") or 0) + 1
+            f["requeued_at"] = datetime.now().isoformat()
+            db_cache.app_config_set(f"{_TASK_FAILED_PREFIX}{slug}",
+                                    json.dumps(f, ensure_ascii=False))
+            n += 1
+            logger.info(f"research self-heal: re-enqueued '{kw}' ({slug}) after "
+                        f"worker crash (requeue {f['requeues']}/{_ZOMBIE_RETRY_MAX})")
+    return n
+
+
 class _AnalysisCancelled(BaseException):
     """用户主动中断产业链分析（区别于真正的失败）。
 
@@ -254,14 +333,10 @@ async def _reduce_bounded(coro, heartbeat=None):
         return await coro
 
 
-def _research_provider() -> str | None:
-    """产业链精读的主 provider（后台 research_provider 配置）。
-
-    设为 "claude-code" 时，合成(REDUCE)走本地 Claude Code(Opus 4.8)；本机不可用
-    （如服务器无 claude 二进制）时 chat() 自动跌回 HTTP 链。空=用全局链。
-    """
-    from quantforge.api.ai_client import get_research_provider
-    return get_research_provider()
+def _map_provider() -> str:
+    """产业链 MAP(逐篇抽取) 的主 provider（后台 map_provider 配置，默认跟随全局）。"""
+    from quantforge.api.ai_client import get_map_provider
+    return get_map_provider()
 
 
 def _admission_check(slug: str) -> dict | None:
@@ -279,6 +354,7 @@ def _admission_check(slug: str) -> dict | None:
         if stale:
             # 死 worker 残留：清掉僵尸记录并放行（否则该 slug 永远无法重启）。
             logger.warning(f"research job '{slug}' stale on admission, clearing zombie and re-admitting")
+            _record_zombie(slug, running)   # 先落失败记录再清，供自愈补跑
             _RUNNING_TASKS.pop(slug, None)
         else:
             return {"status": "already_running", "slug": slug,
@@ -373,6 +449,7 @@ class _DbBackedTasks:
                     stale = False
                 if stale:
                     logger.warning(f"research job '{slug}' stale (no update > {_TASK_RUNNING_STALE_TTL}s), clearing zombie record")
+                    _record_zombie(slug, rec)   # 先落失败记录再清，供自愈补跑
                     db_cache.app_config_delete(k)
                     continue
             out.append((slug, rec))
@@ -549,8 +626,19 @@ async def research_queue_worker() -> None:
     import asyncio
 
     logger.info("research.research_queue_worker: starting")
+    global _last_zombie_recover
     while True:
         try:
+            # 自愈扫描（限频 60s）：把 worker 崩溃强杀中断的任务补回队列。
+            # running_items() 内的僵尸自愈会在本扫描中先落 reason=zombie 失败记录，
+            # 随后同轮即可能被补入队（重启后首个循环就能清历史僵尸）。
+            _now = time.time()
+            if _now - _last_zombie_recover >= 60.0:
+                _last_zombie_recover = _now
+                try:
+                    _recover_zombie_failures()
+                except Exception as e:
+                    logger.warning(f"research self-heal scan error: {e}")
             q = _get_queue()
             if q:
                 while True:
@@ -665,6 +753,84 @@ async def get_report_summary(code: str):
             logger.debug(f"summary prefetch {code} failed: {e}")
     summary = await asyncio.to_thread(db_cache.reports_summary, code)
     return {"code": code, **summary}
+
+
+# ── 个股相关调研纪要（知识星球·机构荐股博文）────────────────────────────────
+# 个股详情页「机构荐股」Tab 里挂一组「相关调研纪要」：在已落库的知识星球调研纪要
+# 里检索提及该股（按代码/股名）的文章，给标题/机构标签/日期/摘要 + 跳转锚点，
+# 方便从个股直接跳到机构荐股页对应的调研纪要。
+_BLOG_MENTION_LOOKBACK_DAYS = 365
+_ORG_TAG_RE = re.compile(r"【([^】]{2,20})】")
+
+
+def _blog_snippet(text: str, needle: str, span: int = 48) -> str:
+    """取 needle 首次出现处前后 span 字的摘要（找不到则取开头）。"""
+    text = re.sub(r"\s+", " ", text or "").strip()
+    if not text:
+        return ""
+    i = text.find(needle) if needle else -1
+    if i < 0:
+        return text[: span * 2] + ("…" if len(text) > span * 2 else "")
+    start = max(0, i - span)
+    end = min(len(text), i + len(needle) + span)
+    return ("…" if start > 0 else "") + text[start:end] + ("…" if end < len(text) else "")
+
+
+def _stock_blog_mentions(code: str, limit: int = 12) -> dict:
+    """检索提及该股的调研纪要博文（机构荐股库），按时间倒序返回。
+
+    ``count`` 为近一年真实命中篇数（与自选股徽标 ``db_cache.blog_mentions_summary_many``
+    同口径，供详情页「近一年提及本股 N 篇」展示）；``mentions`` 列表按 ``limit`` 截断供渲染。
+    """
+    from quantforge.data.storage import db_cache, stock_meta_cache
+
+    name = (stock_meta_cache.get_name(code) or "").strip()
+    # 代码强匹配；股名 ≥3 字才用作校验词（2 字名假阳性高，与 blog_mentions_summary_many 一致）
+    needles = [code]
+    if name and len(name) >= 3 and not name.isdigit():
+        needles.append(name)
+    begin = (datetime.now() - timedelta(days=_BLOG_MENTION_LOOKBACK_DAYS)).strftime("%Y-%m-%d")
+    # 候选放宽到 500 条，确保 count 不被截断（热门股也够）；mentions 仍按 limit 截断。
+    rows = db_cache.blog_posts_search(needles, begin, limit=500) or []
+
+    out: list[dict] = []
+    total = 0
+    for r in rows:
+        text = (r.get("content_text") or "")
+        title = (r.get("title") or "")
+        blob = title + "\n" + text
+        # 命中校验：代码或完整股名出现在标题/正文里才算真正提及
+        if not any(n in blob for n in needles):
+            continue
+        total += 1
+        if len(out) >= limit:
+            continue
+        org = ""
+        m = _ORG_TAG_RE.search(title)
+        if m:
+            org = m.group(1).strip()
+        org = org or (r.get("author") or "").strip()
+        # snippet 优先用股名（更可读），其次代码
+        needle = name if (name and name in blob) else code
+        out.append({
+            "post_id": r.get("post_id"),
+            "group_id": r.get("group_id"),
+            "title": (r.get("ai_title") or title or "").strip(),
+            "author": (r.get("author") or "").strip(),
+            "org": org,
+            "date": (r.get("created_at") or "")[:10],
+            "snippet": _blog_snippet(text, needle),
+        })
+    return {"code": code, "name": name, "count": total, "mentions": out}
+
+
+@router.get("/blog-mentions/{code}")
+async def get_stock_blog_mentions(code: str, limit: int = 12):
+    """该股近一年相关调研纪要（知识星球·机构荐股博文），供个股详情页跳转。"""
+    code = code.strip().upper()
+    code = re.sub(r"^(SH|SZ|BJ)", "", code)
+    code = re.sub(r"\.(SH|SZ|BJ)$", "", code)
+    return await asyncio.to_thread(_stock_blog_mentions, code, limit)
 
 
 # ── 机构荐股·投资逻辑/风险 AI 提炼（个股详情页）────────────────────────────────
@@ -859,9 +1025,14 @@ async def sync_all_reports(lookback_days: int = _REPORT_LOOKBACK_DAYS,
             begin = (datetime.now() - timedelta(days=incremental_days)).strftime("%Y-%m-%d")
 
     logger.info(f"sync_all_reports: {'FULL' if is_full else 'incremental'} from {begin}")
+    # 走独立有界线程池(run_external),把 reportapi 长任务从用户请求所在的默认 64 池
+    # 剥离——东财 reportapi 被劫持时单页可挂数十秒,全量补灌两路并发若占默认池会把
+    # 缓存命中的请求也排队拖死(全站卡)。timeout=None:全量是合法长任务,单页已有
+    # socket 超时兜底,整轮不硬砍,仅靠有界池隔离。
+    from quantforge.data.feed.executor import run_external
     raw_stock, raw_ind = await asyncio.gather(
-        asyncio.to_thread(_fetch_all_reports_pages, "0", begin),
-        asyncio.to_thread(_fetch_all_reports_pages, "1", begin),
+        run_external(_fetch_all_reports_pages, "0", begin, timeout=None),
+        run_external(_fetch_all_reports_pages, "1", begin, timeout=None),
     )
     n_stock = await asyncio.to_thread(_store_stock_reports, raw_stock)
     n_ind = await asyncio.to_thread(_store_industry_reports, raw_ind)
@@ -1278,12 +1449,34 @@ def _load_task(topic: str) -> dict | None:
             pass
     return None
 
+def _atomic_write_json(path: Path, data: dict):
+    """先写临时文件再 os.replace 原子替换。
+
+    直接 write_text 在进程被 OOM 杀掉/崩溃时会留下**截断的 JSON**（线上 6/30 曾一次
+    毁掉 4 份报告：氧化物/电子布/钨/半导体材料，文件还在但 parse 失败，saved-reports
+    静默跳过 -> 链条从列表里"消失"）。os.replace 同文件系统内原子生效，任何时刻被杀
+    旧文件都完好。
+    """
+    import tempfile
+
+    _TASKS_DIR.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=_TASKS_DIR, suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o644)   # mkstemp 默认 0600:root 补跑脚本写的文件服务(nginx)读不了
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, default=str)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+        raise
+
+
 def _save_task(topic: str, data: dict):
     try:
-        _TASKS_DIR.mkdir(parents=True, exist_ok=True)
-        _task_path(topic).write_text(
-            json.dumps(data, ensure_ascii=False, default=str), encoding="utf-8"
-        )
+        _atomic_write_json(_task_path(topic), data)
     except Exception as e:
         logger.warning(f"Task save failed for {topic}: {e}")
 
@@ -1307,10 +1500,7 @@ def _load_facts(slug: str) -> dict:
 
 def _save_facts(slug: str, facts: dict):
     try:
-        _TASKS_DIR.mkdir(parents=True, exist_ok=True)
-        _facts_path(slug).write_text(
-            json.dumps(facts, ensure_ascii=False, default=str), encoding="utf-8"
-        )
+        _atomic_write_json(_facts_path(slug), facts)
     except Exception as e:
         logger.warning(f"Facts save failed for {slug}: {e}")
 
@@ -1415,7 +1605,7 @@ async def _run_industry_analysis(topic_id: str, custom_stocks: str = ""):
             user="\n".join(user_parts),
             max_tokens=8192,
             caller="industry_research",
-            provider=_research_provider(),
+            disable_reasoning=True,
         )
         # 解析JSON
         text = ai_text.strip()
@@ -1556,14 +1746,14 @@ _REDUCE_A_PROMPT = """你是顶尖产业链研究分析师。下面是对【全�
   "key_players": ["代码 名称", "..."],
   "bom": [{"name": "环节", "percent": 35, "color": "#6366f1", "children": [{"name": "子环节", "percent": 60, "children": [{"name": "部件", "percent": 50, "children": [{"name": "子部件/工艺/材料", "percent": 40}]}]}]}],
   "key_segments": [{"name": "环节", "importance": "高|中|低", "leader": "龙头", "localization_rate": "国产化率(如45%)", "substitution_risk": "低|中|高", "bottleneck_score": 0到100的整数, "description": "说明"}],
-  "bottleneck_ranking": [{"name": "环节名", "score": 0到100的整数, "value_share": "该环节在整链中的价值量占比(如约30%,无依据则空)", "reason": "评分依据：国产化率/集中度/技术壁垒/不可替代性一句话", "leader": "该环节龙头(含代码,优先A股)"}],
+  "bottleneck_ranking": [{"name": "环节名", "score": 0到100的整数, "value_share": "该环节在整链中的价值量占比(如约30%,无依据则空)", "reason": "本环节自身的卡脖子依据一句话(国产化率/集中度/技术壁垒/不可替代性)；只直接分析这个环节本身，禁止叙述上下游(不提下游产品BOM占比、不提上下游链路定位、不提海外订单/产能传导)", "leader": "该环节龙头(含代码,优先A股)"}],
   "cost_down_paths": [{"lever": "降本抓手(如:硅光集成/CPO/自动化耦合/良率提升/国产替代)", "mechanism": "降本机理与作用环节", "magnitude": "预计降幅(如 单位成本年降15-20%)", "horizon": "兑现节奏(如 2025-2027)", "beneficiary": "受益环节/公司"}],
   "product_targets": [{"product": "整机/产品型号(如 800G光模块/400G ZR)", "current_price": "当前均价(含单位,如 $1200/只)", "price_trend": "价格趋势(如 年降10-15%)", "target_price": "目标/展望价位", "note": "依据说明"}]
 }
 顶层 bom 的 color 按此顺序选取：#6366f1 #3b82f6 #06d6c8 #f59e0b #22d97a #f04060 #a855f7 #14b8a6
 其中 cost_down_paths（降本路径）给 3-6 条，product_targets（整机/产品目标价，注意是**产品**而非个股）给 2-5 个主力产品。
 **bottleneck_score（瓶颈/卡脖子评分，0-100）**评判标准：国产化率越低、行业集中度越高(被少数海外厂垄断)、技术壁垒越高、越不可替代 → 分越高(越卡脖子)；终端整机/泛受益、国产化充分、可替代性强的环节分越低。每个 key_segments 必填该分。
-**bottleneck_ranking** 把全链环节按 score 从高到低排序给 4-8 条，突出最卡脖子的上游核心环节（这是分析的重点抓手）。
+**bottleneck_ranking** 把全链环节按 score 从高到低排序给 4-8 条，突出最卡脖子的上游核心环节（这是分析的重点抓手）。**reason 必须只直接分析这个环节自身的卡脖子依据(国产化率/集中度/技术壁垒/不可替代)，禁止叙述上下游链路——不提下游产品BOM占比、不提该环节在上下游中的定位、不提海外订单/产能传导；价值量占比另填 value_share 字段，不要塞进 reason。**
 **严格基于研报事实，无数据的字段留空字符串，不要杜撰具体数字。**
 """
 
@@ -1587,8 +1777,6 @@ _REDUCE_B_PROMPT = """你是顶尖产业链研究分析师。下面是对【全�
 仅返回**严格合法**的 JSON，不要多余文字、不要 markdown，确保所有字符串闭合、键值间用逗号分隔：
 {
   "milestones": [{"date": "2024", "event": "里程碑事件"}],
-  "bottleneck": "最大卡脖子环节及原因",
-  "irreplaceable": "不可替代性最强的环节/公司及理由",
   "fastest_catchup": "国产追赶最快的环节/公司及进展",
   "value_migration": {"trend": "随技术/工艺演进，产业链价值量正从哪个环节迁移/集中到哪个环节（约80字，如 价值从模组组装迁向上游光芯片/硅光集成）", "from": "价值流出的环节", "to": "价值流入(未来瓶颈)的环节", "beneficiary": "价值迁入侧的受益环节/公司(含代码)"},
   "leader": "整体龙头股（含代码）",
@@ -1692,11 +1880,11 @@ _REDUCE_H_PROMPT = """你是顶尖产业链研究分析师。下面是对某产�
       "name": "名称",
       "segment": "所处的卡脖子瓶颈环节(如 光芯片/磷化铟衬底/HBM)",
       "score": 0到100的整数,
-      "reason": "为何卡脖子一句话(国产化率低/集中度高/技术壁垒高/不可替代)"
+      "reason": "直接分析这只股票自身的卡位一句话(它在该环节的份额/技术/国产替代地位)；禁止叙述上下游(不提下游产品成本占比、不提该环节是上游/中游、不提海外订单传导)"
     }
   ]
 }
-要求：给 **6-15 只**，**严格按 score 从高到低排序**(score 越高越卡脖子)。每只必须给 6 位 A 股代码。score 评判标准：国产化率越低、行业集中度越高(被少数海外厂垄断)、技术壁垒越高、越不可替代 → 分越高。无合适卡脖子标的时 bottleneck_stocks 返回空数组。"""
+要求：给 **6-15 只**，**严格按 score 从高到低排序**(score 越高越卡脖子)。每只必须给 6 位 A 股代码。score 评判标准：国产化率越低、行业集中度越高(被少数海外厂垄断)、技术壁垒越高、越不可替代 → 分越高。无合适卡脖子标的时 bottleneck_stocks 返回空数组。**reason 必须只直接分析这只股票自身的卡位(份额/技术/国产替代地位)，禁止叙述上下游链路——不提下游产品成本占比、不提该环节在上下游中的定位、不提海外订单/产能传导。**"""
 
 
 # REDUCE-E：近期新增信息（产业链最近的边际变化/新逻辑）
@@ -1832,7 +2020,7 @@ async def _recommend_leaf_stocks(keyword: str, leaves: list[dict], hint: str,
         user = (f"产业链：{keyword}\n相关公司线索：{hint[:1200]}\n最细分环节(逐条推荐)：\n{lines}")
         async with sem:
             try:
-                data = await _chat_json(_LEAF_STOCK_PROMPT, user, 4096, "industry_segstock", retries=1, provider=_research_provider())
+                data = await _chat_json(_LEAF_STOCK_PROMPT, user, 4096, "industry_segstock", retries=1, disable_reasoning=True)
             except Exception as e:
                 logger.debug(f"leaf stock batch failed: {e}")
                 return
@@ -1881,7 +2069,7 @@ async def _recommend_inst_logic(keyword: str, picks: list[dict], digest_hint: st
                 f"机构荐股榜标的（逐只给出 3 句核心竞争力）：\n" + "\n".join(lines))
         async with sem:
             try:
-                data = await _chat_json(_INST_LOGIC_PROMPT, user, 3072, "industry_instlogic", retries=1, provider=_research_provider())
+                data = await _chat_json(_INST_LOGIC_PROMPT, user, 3072, "industry_instlogic", retries=1, disable_reasoning=True)
             except Exception as e:
                 logger.debug(f"inst logic batch failed: {e}")
                 return
@@ -1923,7 +2111,7 @@ async def _seed_stocks(keyword: str, cap: int = 80) -> tuple[list[str], dict, li
         # _chat_json 内置重试 + “只输出合法 JSON” 追加提示，避免单次返回非 JSON 直接整段失败
         data = await _chat_json(
             "你是A股产业链研究专家，只输出JSON。不要任何解释或 markdown，直接以 { 开头。",
-            seed_user, 3000, "industry_seed", provider=_research_provider(),
+            seed_user, 3000, "industry_seed", disable_reasoning=True,
         )
         if isinstance(data, dict):
             for s in data.get("stocks", []):
@@ -2267,11 +2455,12 @@ async def _map_extract_facts(reports_with_text: list[tuple], batch_size: int = 8
                 # 重试 +2048 给截断留头寸，但 clamp 到模型硬顶——否则顶格的
                 # _MAP_MAX_TOKENS 再 +2048 会越界触发 400（重试路径反被废掉）。
                 _mt = min(max_tokens + attempt * 2048, _MODEL_MAX_OUTPUT)
-                # patient=True：碰到 429 限流不丢批，长档重试（每5分钟→每半小时）扛过去，
-                # MAP 流程不断；MAP 期间有 _map_heartbeat 持续刷新进度，长等待不会被判僵尸。
+                # patient=False: on glm5.2 overload, fall back to minimax fast (short backoff 2/5/10s),
+                # not wait up to 6h. Old patient=True stalled MAP (root cause #4, fixed 2026-07-16).
                 txt = await chat(system=_MAP_PROMPT, user=user,
                                  max_tokens=_mt, caller="industry_map",
-                                 provider=provider, patient=True, cancel_cb=cancel_cb)
+                                 provider=provider, patient=False, cancel_cb=cancel_cb,
+                                 disable_reasoning=True)  # MAP 为结构化 JSON 抽取:推理模型关思考(或不发参数+放大预算),防思考烧满 8192 致空回复连环回退
                 arr = _loads_lenient(txt)
                 if isinstance(arr, list):
                     return arr
@@ -2527,14 +2716,13 @@ async def _run_keyword_analysis(keyword: str, read_limit: int = 0,
         prior = _load_task(slug)
         round_no = int((prior.get("analysis_round", 0) if prior else 0)) + 1
 
-        # MAP 逐篇仍走全局廉价模型（量大，不强切 opus）；据此算「本轮目标模型/质量分」，
+        # MAP 逐篇仍走全局廉价模型（量大，不强切高质量模型）；据此算「本轮目标模型/质量分」，
         # 缓存里模型质量 < 本轮目标时不复用（避免拿低质结果冒充高质）。
         from quantforge.api.ai_client import provider_to_model, model_tier
         from quantforge.data.storage import db_cache
-        # MAP 默认走全局廉价模型（None）；设 QF_RESEARCH_MAP_PROVIDER（如 claude-code）
-        # 可让逐篇抽取也走指定模型（如本地 Opus），用于高质量灌库/绕开限流。
-        _map_provider = os.getenv("QF_RESEARCH_MAP_PROVIDER") or None
-        want_model = provider_to_model(_map_provider)
+        # MAP 主 provider（后台 map_provider 配置，默认跟随全局）。
+        _map_prov = _map_provider()
+        want_model = provider_to_model(_map_prov)
         want_tier = model_tier(want_model)
         # force 全量重抽开关：QF_MAP_FORCE_RERUN=1 时跳过缓存（仍写回，刷新缓存）
         _force_map = bool(os.getenv("QF_MAP_FORCE_RERUN"))
@@ -2639,7 +2827,7 @@ async def _run_keyword_analysis(keyword: str, read_limit: int = 0,
                     await _cancellable(slug, _map_extract_facts(
                         todo_rt, batch_size=_MAP_BATCH, concurrency=_MAP_CONC,
                         progress_cb=_map_progress, cancel_cb=lambda: _is_cancel_requested(slug),
-                        provider=_map_provider, on_batch=_ingest_batch))
+                        provider=_map_prov, on_batch=_ingest_batch))
                 finally:
                     _hb.cancel()
                     try:
@@ -2688,12 +2876,11 @@ async def _run_keyword_analysis(keyword: str, read_limit: int = 0,
             #                  + 近期新增信息 + 海外一级催化→国内卡位映射
             upd("AI 精读·汇总合成", 85, report_count=len(reports),
                 pdf_count=lib.get("downloaded", 0), analysis_round=round_no)
-            # 合成(REDUCE)是最吃模型质量的一段 → 走后台配置的 research provider
-            # （如 "claude-code" 本地 Opus 4.8）；不可用自动跌回 HTTP 链。
-            _rp = _research_provider()
+            # 合成(REDUCE)是最吃模型质量的一段 -> 默认 glm5.2(后台「按调用点配置」可覆盖)；
+            # 调用未显式传 provider，chat() 按 caller(industry_research 等)自动解析。
             # 用可取消的 gather：REDUCE 单次可达数分钟、中间无其它检查点，包一层让
             # 中断能在 ~2s 内打断在飞的合成调用，而不是干等整段跑完。
-            # REDUCE 超时给 480s：万字摘要 + 16K 输出，Opus 4.8 单路实际可达 5~7 分钟
+            # REDUCE 超时给 480s：万字摘要 + 16K 输出，高质量模型单路实际可达 5~7 分钟
             _reduce_timeout = 480.0
             # 八路 REDUCE 全部经 _reduce_bounded 限流：每波至多 _REDUCE_CONC 路真正在飞，
             # 其余在信号量上排队，根治「八路一把砸单 LLM 号」的 529 过载风暴。
@@ -2719,8 +2906,9 @@ async def _run_keyword_analysis(keyword: str, read_limit: int = 0,
 
             def _rj(system, mt, caller):
                 return _reduce_bounded(_chat_json(
-                    system, reduce_user, mt, caller, provider=_rp, timeout=_reduce_timeout,
-                    patient=True, cancel_cb=_cc, on_wait=_reduce_tick))
+                    system, reduce_user, mt, caller, timeout=_reduce_timeout,
+                    patient=True, cancel_cb=_cc, on_wait=_reduce_tick,
+                    disable_reasoning=True))
 
             _rhb = asyncio.create_task(_reduce_heartbeat())
             try:
@@ -2752,7 +2940,7 @@ async def _run_keyword_analysis(keyword: str, read_limit: int = 0,
                 logger.warning(f"keyword analysis REDUCE-A failed (bom lost): {part_a}")
             if not (result.get("bom") or []):
                 try:
-                    bom_only = await _chat_json(_BOM_ONLY_PROMPT, reduce_user, 16000, "industry_research", provider=_rp, timeout=_reduce_timeout)
+                    bom_only = await _chat_json(_BOM_ONLY_PROMPT, reduce_user, 16000, "industry_research", timeout=_reduce_timeout, disable_reasoning=True)
                     if isinstance(bom_only, dict) and (bom_only.get("bom") or []):
                         result["bom"] = bom_only["bom"]
                         # A 整体失败时，顺带补回结构字段，避免总览/环节也空
@@ -3303,8 +3491,8 @@ def _get_daily_keywords() -> list[str]:
 # ── 关键词顺序连跑排期 ───────────────────────────────────────────────────────
 # 需求：每天到「起跑时刻」后，按清单顺序一个接一个串行跑完——前一个跑完立刻接力跑
 # 下一个，不再按小时错开干等。每次只唤醒跑一个，天然串行、绝不并发；今天全部跑完后
-# 睡到明天的起跑时刻再开新一轮。起跑时刻可由 QF_RESEARCH_START_HOUR 调整（默认 0 点）。
-_DAILY_START_HOUR = int(os.getenv("QF_RESEARCH_START_HOUR") or 0)             # 每轮起跑整点（默认 0 点）
+# 睡到明天的起跑时刻再开新一轮。起跑时刻可由 QF_RESEARCH_START_HOUR 调整（默认 2 点）。
+_DAILY_START_HOUR = int(os.getenv("QF_RESEARCH_START_HOUR") or 2)             # 每轮起跑整点（默认 2 点）
 # 记录每个关键词「今天已尝试运行」的日期（slug → YYYY-MM-DD）。失败时 generated_at
 # 不会更新，靠它避免在当天反复紧凑重试拖垮后端；跨天自然失效，次日按时重跑。
 _DAILY_ATTEMPTED: dict[str, str] = {}
@@ -3328,90 +3516,89 @@ def _kw_done_today(kw: str, today: str) -> bool:
     return False
 
 
-async def _run_one_keyword(kw: str) -> None:
-    """重跑单个关键词（同名任务正在跑则跳过）。串行调用，从不并发。"""
+def _daily_keyword_status(kw: str, today: str | None = None,
+                          queued_slugs: set | None = None) -> str:
+    """该关键词今天在每日定时里的状态：running / queued / done / failed / pending。
+
+    供管理后台展示「今日进度」用：正在跑→running；已排在【共享等待队列】里等抽→queued；
+    今天已出报告→done；今天失败过→failed；其余（还没到起跑时刻 / 待入队）→pending。
+    queued_slugs 可由调用方一次性算好传入，避免逐个查库。
+    """
     slug = _slug(kw)
     if _RUNNING_TASKS.get(slug, {}).get("status") == "running":
-        logger.info(f"daily research: '{kw}' already running, skip")
-        return
-    _DAILY_ATTEMPTED[slug] = datetime.now().strftime("%Y-%m-%d")  # 标记今天已尝试，防失败紧凑重试
-    _RUNNING_TASKS[slug] = {
-        "status": "running", "slug": slug, "keyword": kw,
-        "stage": "定时任务·初始化", "progress": 2,
-        "started_at": datetime.now().isoformat(),
-        "updated_at": datetime.now().isoformat(),
-    }
-    try:
-        await _run_keyword_analysis(kw, _DAILY_READ_LIMIT)
-    except Exception as e:
-        logger.error(f"daily research '{kw}' failed: {e}")
-    except BaseException as e:
-        # server 重启(CancelledError)：记录日志后 re-raise，让调度任务正常退出
-        logger.info(f"daily research '{kw}' interrupted ({type(e).__name__}), propagating")
-        raise
+        return "running"
+    if queued_slugs is None:
+        queued_slugs = {it.get("slug") for it in _get_queue()}
+    if slug in queued_slugs:
+        return "queued"
+    today = today or datetime.now().strftime("%Y-%m-%d")
+    d = _load_task(slug)
+    gen = (d or {}).get("generated_at", "") if d else ""
+    if gen.startswith(today):
+        return "done"
+    f = _all_failures().get(slug)
+    if f and (f.get("failed_at") or "")[:10] == today:
+        return "failed"
+    return "pending"
 
 
-def _next_due_keyword() -> tuple[str, float] | None:
-    """选出下一个该运行的关键词及需等待的秒数。
+def _enqueue_due_daily(today: str) -> int:
+    """把今天还没处理的每日关键词补进【与手动触发同一条等待队列】。
 
-    规则（顺序连跑）：
-      - 今天的起跑时刻已过 → 按清单顺序取**第一个今天还没跑过**的关键词，立即接力跑
-        （返回极小等待）；前一个跑完后下一次唤醒自然取到下一个，串行跑完整张清单。
-      - 今天清单已全部跑完 → 睡到明天的起跑时刻。
-      - 还没到今天的起跑时刻 → 睡到起跑时刻。
-    无关键词时返回 None。每次都重新读库取清单，增删即时生效。
+    跳过：已在队列里的、正在跑的、今天已生成/失败/尝试过的。入队即标记
+    _DAILY_ATTEMPTED[slug]=today，避免同一天反复补进造成 churn。返回新入队数量。
+    命名多关键词主题按 slug 还原其检索关键词清单一并入队。
     """
-    kws = _get_daily_keywords()
-    if not kws:
-        return None
-    now = datetime.now()
-    today = now.strftime("%Y-%m-%d")
-    start = now.replace(hour=_DAILY_START_HOUR, minute=0, second=0, microsecond=0)
-    if now >= start:
-        for kw in kws:
-            if not _kw_done_today(kw, today):
-                return (kw, 1.0)            # 顺序里第一个没跑的 → 立即接力
-        nxt = start + timedelta(days=1)     # 今天全部跑完 → 等明天起跑时刻
-        return (kws[0], max(1.0, (nxt - now).total_seconds()))
-    return (kws[0], max(1.0, (start - now).total_seconds()))  # 还没到起跑时刻 → 等
+    q_slugs = {it.get("slug") for it in _get_queue()}
+    n = 0
+    for kw in _get_daily_keywords():
+        slug = _slug(kw)
+        if slug in q_slugs:
+            continue
+        if _RUNNING_TASKS.get(slug, {}).get("status") == "running":
+            continue
+        if _kw_done_today(kw, today):
+            continue
+        topic = _get_topic(slug)
+        kws = topic.get("keywords") if topic else None
+        _enqueue(kw, _DAILY_READ_LIMIT, keywords=kws)
+        _DAILY_ATTEMPTED[slug] = today
+        n += 1
+    return n
 
 
 async def daily_keyword_scheduler() -> None:
-    """后台循环：每天到起跑时刻后按清单顺序「连跑」重跑每日关键词。
+    """后台循环：每天到起跑时刻后，把当天待跑的每日关键词补进【与手动触发同一条
+    等待队列】，交由 research_queue_worker 按并发上限抽跑——不再自管独立串行通道。
 
-    起跑时刻（QF_RESEARCH_START_HOUR，默认 0 点）一到，就按清单顺序一个接一个串行跑——
-    前一个跑完立刻接力下一个，绝不并发、也不再按小时干等。启动时若起跑时刻已过且当天还有
-    没跑的关键词，立即补跑保证页面有最新内容；当天全部跑完后睡到明天再开新一轮。
+    起跑时刻（QF_RESEARCH_START_HOUR，默认 2 点）一到即批量入队；之后每 5 分钟对账一次，
+    把当天新增的每日关键词、或重启后漏掉的补进队列。同一天入过队的靠 _DAILY_ATTEMPTED
+    去重，不会反复补。串行/并发完全由队列的 _RESEARCH_MAX_CONCURRENT 决定。
     """
     import asyncio
     logger.info(
         f"research.daily_keyword_scheduler: starting "
-        f"(start_hour={_DAILY_START_HOUR}, sequential, "
+        f"(start_hour={_DAILY_START_HOUR}, shared-queue mode, "
         f"keywords={_get_daily_keywords()})"
     )
     while True:
         try:
-            nxt = _next_due_keyword()
-        except Exception as e:
-            logger.warning(f"daily research schedule error: {e}")
-            await asyncio.sleep(600)
-            continue
-        if nxt is None:
-            await asyncio.sleep(3600)        # 暂无关键词，1h 后再看（可能被后台新增）
-            continue
-        kw, wait = nxt
-        logger.info(f"daily research: next '{kw}' in {wait/3600:.2f}h")
-        try:
-            # 始终至少睡一会儿再跑：当某关键词正在运行(_run_one_keyword 会 skip)时，
-            # _next_due_keyword 会持续返回 wait≈1.0s，若不睡满最小间隔就会变成热循环、
-            # 饿死事件循环导致整站无法响应。下限 30s 既防饿死又不刷屏。
-            await asyncio.sleep(max(wait, 30.0))
-            await _run_one_keyword(kw)
+            now = datetime.now()
+            today = now.strftime("%Y-%m-%d")
+            start = now.replace(hour=_DAILY_START_HOUR, minute=0, second=0, microsecond=0)
+            if now < start:
+                # 还没到今天起跑时刻：睡到起跑时刻（上限 1h，便于中途新增也能在到点后较快纳入）
+                await asyncio.sleep(min(max((start - now).total_seconds(), 60.0), 3600.0))
+                continue
+            n = _enqueue_due_daily(today)
+            if n:
+                logger.info(f"daily research: enqueued {n} due keyword(s) into shared queue")
+            await asyncio.sleep(300)          # 起跑时刻已过：每 5min 对账，纳入当天新增/漏掉的
         except asyncio.CancelledError:
             raise
         except Exception as e:
             logger.warning(f"daily research loop error: {e}")
-            await asyncio.sleep(600)         # 出错后 10min 再试，避免空转
+            await asyncio.sleep(600)          # 出错后 10min 再试，避免空转
 
 
 @router.get("/daily-keywords")
@@ -3454,9 +3641,16 @@ async def keyword_status(slug: str):
     return {"status": "not_found", "slug": slug}
 
 
+_SAVED_REPORTS_CACHE = {"ts": 0.0, "data": None}
+_SAVED_REPORTS_TTL = 15  # admin high-freq poll: cache to avoid repeat glob+json.loads of large report files
+
+
 @router.get("/saved-reports")
 async def saved_reports():
     """列出所有已保存的关键词分析报告。"""
+    now = time.time()
+    if _SAVED_REPORTS_CACHE["data"] is not None and now - _SAVED_REPORTS_CACHE["ts"] < _SAVED_REPORTS_TTL:
+        return _SAVED_REPORTS_CACHE["data"]
     items = []
     seen = set()
     if _TASKS_DIR.exists():
@@ -3465,6 +3659,27 @@ async def saved_reports():
                 continue  # 跳过事实缓存文件(kw_xxx_facts.json),它不是独立报告
             try:
                 d = json.loads(p.read_text(encoding="utf-8"))
+            except Exception as e:
+                # 文件损坏(截断的 JSON,多因进程被杀时写到一半)绝不能静默跳过--
+                # 否则该链条从列表里"消失"且无线索。展示为可删除/可重跑的错误条目。
+                _tp = _get_topic(p.stem)
+                seen.add(p.stem)   # 防与失败记录合并时重复出条目
+                items.append({
+                    "slug": p.stem,
+                    "keyword": (_tp or {}).get("name") or p.stem,
+                    "display_name": None,
+                    "keywords": (_tp or {}).get("keywords") or [],
+                    "status": "error",
+                    "created_at": None,
+                    "updated_at": None,
+                    "generated_at": None,
+                    "report_count": 0,
+                    "summary": "",
+                    "error": f"报告文件损坏（{e.__class__.__name__}），删除后可重跑",
+                    "stage": "落盘",
+                })
+                continue
+            try:
                 slug = d.get("slug") or p.stem
                 seen.add(slug)
                 items.append({
@@ -3503,7 +3718,10 @@ async def saved_reports():
         })
     # 按最新刷新时间排序(最近重跑的排最前)，缺失时回退创建时间
     items.sort(key=lambda x: x.get("updated_at") or x.get("created_at") or "", reverse=True)
-    return {"reports": items, "count": len(items)}
+    result = {"reports": items, "count": len(items)}
+    _SAVED_REPORTS_CACHE["ts"] = now
+    _SAVED_REPORTS_CACHE["data"] = result
+    return result
 
 
 @router.delete("/saved-report/{slug}")
@@ -3571,10 +3789,14 @@ async def report_pdf(info_code: str):
 
     东财 PDF 在 EdgeOne CDN 后面有防盗链/反爬：浏览器 iframe 直连会带上本站
     Referer，被判定为盗链而返回 HTTP 567 + 反爬 HTML（无法显示）。后端用已有的
-    curl 通道把 PDF 抓下来落地缓存（与文本抽取共用同一份），再由本端点同源吐回，
-    即可绕开防盗链、实现「点开直接看 PDF」。命中本地缓存时为纯文件读取，秒开。
+    curl 通道把 PDF 抓下来（与文本抽取共用同一份下载），再由本端点同源吐回，
+    即可绕开防盗链、实现「点开直接看 PDF」。
+
+    PDF 不再常驻磁盘（曾堆 17G 写满盘致全站崩）：响应发送完后由 background
+    task 删掉本地文件，阅报每次现抓（东财不可达时 302 跳原文兜底）。
     """
     from fastapi.responses import FileResponse, RedirectResponse
+    from starlette.background import BackgroundTask
     from quantforge.api import research_lib
 
     info_code = (info_code or "").strip()
@@ -3587,6 +3809,7 @@ async def report_pdf(info_code: str):
                 "Content-Disposition": f'inline; filename="{info_code}.pdf"',
                 "Cache-Control": "public, max-age=86400",
             },
+            background=BackgroundTask(research_lib.delete_pdf, info_code),
         )
     # 兜底：本地抓取失败时，让浏览器顶层跳转到东财原文（顶层导航能过反爬）
     return RedirectResponse(PDF_TPL.format(info_code=info_code))

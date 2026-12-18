@@ -1,0 +1,14 @@
+[Unit]
+Description=QuantForge price-surge daily archive — 22:00
+After=quantforge.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=nginx
+Group=nginx
+WorkingDirectory=/opt/quantforge
+EnvironmentFile=/opt/quantforge/.env
+ExecStart=/opt/quantforge/deploy/refresh_price_surge.sh
+StandardOutput=journal
+StandardError=journal

@@ -87,6 +87,12 @@ async def get_strategy_winrate(pick_strategy: str | None = None):
     return PredictionTracker.get_strategy_winrate(pick_strategy=pick_strategy)
 
 
+@router.get("/strategy-winrate/breakdown")
+async def get_strategies_breakdown():
+    """3 个策略各自多周期命中率面板(首页命中率卡用)。一次读全量,避免 3 次请求各读一遍。"""
+    return PredictionTracker.get_strategies_breakdown()
+
+
 @router.get("/verify/status")
 async def verify_status():
     """Background verification progress (stored in DB → visible across workers)."""

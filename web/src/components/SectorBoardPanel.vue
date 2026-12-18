@@ -114,7 +114,7 @@
                   <tbody>
                     <tr v-for="s in boardStocks" :key="s.code" class="stock-row">
                       <td><span class="mono accent">{{ s.code }}</span></td>
-                      <td class="stock-name">{{ s.name }}</td>
+                      <td class="stock-name"><span :class="{ 'stock-link': s.code }" @click="goStock(s.code)">{{ s.name }}</span></td>
                       <td class="mono">{{ s.price?.toFixed(2) ?? '—' }}</td>
                       <td :class="(s.change_pct ?? 0) >= 0 ? 'pos' : 'neg'">
                         {{ s.change_pct != null ? ((s.change_pct >= 0 ? '+' : '') + s.change_pct.toFixed(2) + '%') : '—' }}
@@ -183,7 +183,12 @@ function _persistCache() {
 <script setup>
 import VChart from '../charts'
 import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import axios from 'axios'
+
+const router = useRouter()
+// 不加自选也能点开看个股详情
+function goStock(code) { if (code) window.open(router.resolve(`/stock/${code}`).href, '_blank') }
 
 const tab             = ref(_sectorCache.tab)
 const industrySummary = ref(_sectorCache.industry.summary)
@@ -198,7 +203,8 @@ const sortAsc         = ref(false)
 const summaryError    = ref('')
 
 // Sortable summary table columns (click header to sort). Per-tab：
-// 行业=新浪(含成分股估值)，概念=同花顺指数(指数/资金净流，无板块PE)。
+// 全站同花顺口径(2026-11-23)：行业=同花顺行业指数(估值列由库内成分补算)，
+// 概念=同花顺概念指数(指数/资金净流)。
 const industryCols = [
   { key: 'change_pct',    label: '涨跌%',  kind: 'pct' },
   { key: 'up_count',      label: '涨/跌',  kind: 'updown' },
@@ -508,6 +514,9 @@ onMounted(() => {
 .stocks-header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; }
 .stocks-table-wrap { overflow-x: auto; max-height: 500px; overflow-y: auto; }
 .stock-name { font-size: 13px; color: var(--text-1); }
+/* 点个股名称直接看详情，无需先加自选 */
+.stock-link { cursor: pointer; transition: color .15s; }
+.stock-link:hover { color: var(--accent); text-decoration: underline; }
 .action-link { font-size: 11px; padding: 2px 8px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-3); text-decoration: none; white-space: nowrap; transition: all 0.12s; }
 .action-link:hover { border-color: var(--accent); color: var(--accent); }
 

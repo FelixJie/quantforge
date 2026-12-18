@@ -111,6 +111,19 @@ def _is_miss_fresh(info_code: str) -> bool:
         return False
 
 
+def delete_pdf(info_code: str) -> None:
+    """删除本地原始 PDF。
+
+    正文已完整落在 .txt 与 DB（research_pdfs 表），原文件只在「抽取」与
+    「/report-pdf 阅报」瞬间需要；阅完即删，防止无限堆积写满磁盘
+    （2026-09-08 事故：缓存堆 17G → 磁盘 100% → 全站崩）。
+    """
+    try:
+        _pdf_path(info_code).unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
 def _curl_pdf(url: str, dest: Path) -> bool:
     """用系统 curl.exe 下载 PDF 到 dest（绕开 EdgeOne 对 Python TLS 指纹的拦截）。
 
@@ -340,8 +353,25 @@ def download_and_extract_many(reports: list[dict], cap: int = 0, workers: int = 
         info_code = str(r.get("infoCode") or r.get("info_code") or "").strip()
         if not info_code:
             return None
-        ok = download_pdf(info_code) is not None
-        text = extract_text(info_code) if ok else ""
+        # 优先查 .txt 缓存，命中则跳过 PDF 下载（PDF 原文件可被安全清理）
+        text = ""
+        ok = False
+        txt = _txt_path(info_code)
+        if txt.exists():
+            try:
+                text = txt.read_text(encoding="utf-8")
+                ok = True
+            except Exception:
+                pass
+        if not text:
+            ok = download_pdf(info_code) is not None
+            text = extract_text(info_code) if ok else ""
+            if ok:
+                # 正文已进 .txt/DB，原 PDF 用完即删（防再次堆满磁盘）。
+                # 抽取失败(空 txt)也删并标 miss，否则每轮都会重新下载同一篇。
+                delete_pdf(info_code)
+                if not text:
+                    _write_miss(info_code, note="extract_failed_no_text")
         # PDF 失败时写入"标题模式"的伪正文，保证 AI 侧仍有样本
         if not text:
             text = fallback_meta_text(r)
@@ -435,20 +465,25 @@ def fetch_text(info_code: str) -> str:
     if download_pdf(info_code) is None:
         return ""
     text = extract_text(info_code)
-    if text:
-        try:
-            from quantforge.data.storage import db_cache
-            db_cache.research_pdf_upsert_many([{
-                "info_code": info_code,
-                "code": "",
-                "title": "",
-                "org": "",
-                "publish_date": "",
-                "chars": len(text),
-                "text": text,
-                "has_pdf": True,
-                "downloaded_at": datetime.now().isoformat(),
-            }])
-        except Exception as e:
-            logger.debug(f"fetch_text DB save {info_code} failed: {e}")
+    # 用完即删，与批量路径(download_and_extract_many)一致，防磁盘再被堆满。
+    # 抽取失败(空 txt)也删并标 miss，避免前端反复点开时每次都重新下载。
+    delete_pdf(info_code)
+    if not text:
+        _write_miss(info_code, note="extract_failed_no_text")
+        return ""
+    try:
+        from quantforge.data.storage import db_cache
+        db_cache.research_pdf_upsert_many([{
+            "info_code": info_code,
+            "code": "",
+            "title": "",
+            "org": "",
+            "publish_date": "",
+            "chars": len(text),
+            "text": text,
+            "has_pdf": True,
+            "downloaded_at": datetime.now().isoformat(),
+        }])
+    except Exception as e:
+        logger.debug(f"fetch_text DB save {info_code} failed: {e}")
     return text

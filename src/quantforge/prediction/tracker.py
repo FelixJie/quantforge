@@ -10,7 +10,7 @@ exit rule branches on the pick strategy:
   No stop/target. If no sell signal yet (or the signal is on the latest bar and
   next-day open isn't available) → outcome "open", re-checked daily.
 
-  **其它(pring / ultra / 历史口径)** — price-level + fixed window:
+  **其它(ultra / 历史口径)** — price-level + fixed window:
   - entry_price  = open of the first trading day >= prediction date
   - holding window = fixed N trading days (QF_VERIFY_WINDOW, default 20)
   - each bar inside the window is scanned in order; **stop is checked before
@@ -83,22 +83,40 @@ def _migrate_legacy_once() -> None:
 
 # ── settlement engine (single source of truth) ──────────────────────────────
 
+# 卖点确认根数：动能须**连续 N 根** state==sell 才算确认卖点，避免单根回调噪声把
+# 持仓「洗」出去。原默认 2（延缓卖出以减少反复小亏），但实测平均亏 -14%、持仓 8 天才退，
+# 卖点滞后是胜率仅 ~11% 的主因之一。现默认 1（更快退出），配合结算层止损兜底
+# （``_settle_momentum_core`` 逐根判 stop/target 封顶深亏）——快退 + 止损封顶优于慢退深亏。
+# 可经 QF_MOMO_SELL_CONFIRM 调；设 2 = 旧行为。
+_MOMO_SELL_CONFIRM = max(1, int(os.getenv("QF_MOMO_SELL_CONFIRM", "1")))
+
+
 def _momentum_sell_signals(bars: list[dict]) -> list[dict]:
-    """动能模型在 ``bars`` 上的**卖点交易日**（逐根 state 为 ``sell`` 的那些 K 线）。
+    """动能模型在 ``bars`` 上的**已确认卖点交易日**。
 
     用逐根 state（score≤卖出阈值）而非「状态转换信号」——持有期内只要动能转入 sell
     就是卖点，不要求先翻回 buy 再转 sell（否则买在趋势中段、其后再没翻 buy 的票会永远
-    等不到「新卖点」而一直挂 open）。返回升序 ``[{date, type:"sell"}]``。动能验证据此
-    退出：买入后首个卖点日，信号当根收盘才确认，故**次日开盘**实际卖出。
+    等不到「新卖点」而一直挂 open）。**但要求连续 ``_MOMO_SELL_CONFIRM`` 根 state==sell
+    才确认**（单根掉头不立刻走，过滤假卖点/洗盘噪声）；确认根=连续段里第 N 根。
+    返回升序 ``[{date, type:"sell"}]``。动能验证据此退出：买入后首个**确认**卖点日，
+    信号当根收盘才确认，故**次日开盘**实际卖出。
     """
     try:
         from quantforge.analysis.momentum import compute_momentum, MomentumConfig
         res = compute_momentum(bars, MomentumConfig())
         state = res.get("state") or []
         # state 与输入 bars 按位置一一对齐（_to_frame 不丢行）
-        return [{"date": str(b["date"]), "type": "sell"}
-                for i, b in enumerate(bars)
-                if i < len(state) and state[i] == "sell" and b.get("date")]
+        out: list[dict] = []
+        run = 0
+        for i, b in enumerate(bars):
+            st = state[i] if i < len(state) else None
+            if st == "sell":
+                run += 1
+                if run >= _MOMO_SELL_CONFIRM and b.get("date"):
+                    out.append({"date": str(b["date"]), "type": "sell"})
+            else:
+                run = 0
+        return out
     except Exception as exc:
         logger.debug(f"prediction_tracker: momentum sell-signal calc failed: {exc}")
         return []
@@ -119,43 +137,88 @@ def _path_row(asc: list[dict], i: int, entry_idx: int, vs_buy: float,
     }
 
 
-def _settle_momentum_core(asc, entry_idx, entry_price, sell_signals):
-    """动能策略结算：持有到**首个卖点信号**，按信号**次日开盘价**退出计算收益。
+def _settle_momentum_core(asc, entry_idx, entry_price, sell_signals, stop=None, target=None):
+    """动能策略结算：持有期内**逐根优先判止损/止盈，再判卖点信号**(次日开盘退)。
 
-    卖点信号在当根 K 线收盘后才能确认，故实际只能在下一交易日开盘卖出。若卖点信号
-    出现在最新一根 K 线（次日 open 尚不可得）或尚无卖点 → outcome="open"、未结算，
-    每日结算器后续复算。胜负按收益正负判（positive/negative/neutral）。
+    退出优先级（取最先触发者）：
+      1) 当根 ``low <= stop`` → ``hit_stop``，按 stop 价定格（止损封顶，截断深亏）；
+      2) 当根 ``high >= target`` → ``hit_target``，按 target 价定格；
+      3) 卖点信号确认根（state==sell 连续 ``_MOMO_SELL_CONFIRM`` 根）→ **次日开盘**退出，
+         收益按开盘价计、胜负按正负判(positive/negative/neutral)；
+      4) 均未触发 → ``outcome="open"``、未结算，每日结算器后续复算。
+
+    ``stop``/``target`` 来自预测记录的 ``stop_price``/``target_price``（ATR 锚定）；
+    旧记录无值时退化为纯信号退出（旧行为），向后兼容。
     """
     entry_date = asc[entry_idx]["date"]
     sig = next((s for s in sell_signals if s.get("date") and s["date"] > entry_date), None)
     sig_date = sig["date"] if sig else None
     sig_idx = next((i for i, b in enumerate(asc) if b["date"] == sig_date), None) if sig_date else None
 
-    exit_idx = None
-    if sig_idx is not None and sig_idx + 1 < len(asc):
-        exit_idx = sig_idx + 1   # 次日开盘退出
+    n = len(asc)
+    triggered = False
+    outcome: str | None = None
+    trigger_date: str | None = None
+    locked_return: float | None = None
+    locked_close: float | None = None
+    exit_idx: int | None = None
 
+    # ── 第一遍：定位退出根与 outcome（止损/止盈当根定格；信号次日开盘退）──
+    for i in range(entry_idx, n):
+        b = asc[i]
+        lo = _safe_float(b.get("low"))
+        hi = _safe_float(b.get("high"))
+        is_sig = (sig_idx is not None and i == sig_idx)
+
+        if stop and lo is not None and lo <= stop:               # 1) 止损优先
+            triggered, outcome = True, "hit_stop"
+            trigger_date = b["date"]
+            locked_return = (stop - entry_price) / entry_price * 100
+            locked_close = stop
+            exit_idx = i
+            break
+        if target and hi is not None and hi >= target:           # 2) 止盈
+            triggered, outcome = True, "hit_target"
+            trigger_date = b["date"]
+            locked_return = (target - entry_price) / entry_price * 100
+            locked_close = target
+            exit_idx = i
+            break
+        if is_sig and i + 1 < n:                                  # 3) 卖点信号 → 次日开盘退
+            exit_open = _safe_float(asc[i + 1].get("open")) or _safe_float(asc[i + 1].get("close"))
+            if exit_open:
+                triggered = True
+                outcome = ("positive" if exit_open > entry_price
+                           else "negative" if exit_open < entry_price else "neutral")
+                trigger_date = sig_date
+                locked_return = (exit_open - entry_price) / entry_price * 100
+                locked_close = exit_open
+                exit_idx = i + 1
+                break
+            # 次日 open 缺失 → 信号无法成交，继续持有等下一根（罕见）
+
+    # ── 第二遍：构建 path（entry..exit_idx，或全部持仓根）──
     path: list[dict] = []
-    if exit_idx is not None:
-        exit_open = _safe_float(asc[exit_idx].get("open")) or _safe_float(asc[exit_idx].get("close"))
-        locked_return = (exit_open - entry_price) / entry_price * 100
+    if triggered:
         for i in range(entry_idx, exit_idx + 1):
-            if i == exit_idx:
+            c = _safe_float(asc[i].get("close"))
+            is_sig = (sig_idx is not None and i == sig_idx)
+            if i == exit_idx and outcome in ("hit_stop", "hit_target"):
+                status = "stop" if outcome == "hit_stop" else "target"
+                path.append(_path_row(asc, i, entry_idx, locked_return, status, True, False))
+            elif i == exit_idx:                                    # 信号次日开盘卖出根
                 path.append(_path_row(asc, i, entry_idx, locked_return, "sell", False, True))
-            elif i == sig_idx:
-                vs = (_safe_float(asc[i].get("close")) - entry_price) / entry_price * 100 \
-                    if _safe_float(asc[i].get("close")) else 0.0
+            elif is_sig:
+                vs = (c - entry_price) / entry_price * 100 if c else 0.0
                 path.append(_path_row(asc, i, entry_idx, vs, "sell", True, False))
             else:
-                c = _safe_float(asc[i].get("close"))
                 vs = (c - entry_price) / entry_price * 100 if c else 0.0
                 path.append(_path_row(asc, i, entry_idx, vs, "open", False, False))
-        outcome = "positive" if locked_return > 0 else "negative" if locked_return < 0 else "neutral"
-        return (path, True, outcome, locked_return, exit_open,
-                sig_date, exit_idx - entry_idx + 1, asc[exit_idx]["date"])
+        return (path, True, outcome, locked_return, locked_close,
+                trigger_date, exit_idx - entry_idx + 1, asc[exit_idx]["date"])
 
-    # 尚未触发卖点（或卖点在最新一根、次日 open 未出）→ 持有中
-    end_idx = len(asc) - 1
+    # ── 未触发任何退出（或卖点在最新一根、次日 open 未出）→ 持有中 ──
+    end_idx = n - 1
     for i in range(entry_idx, end_idx + 1):
         c = _safe_float(asc[i].get("close"))
         vs = (c - entry_price) / entry_price * 100 if c else 0.0
@@ -169,7 +232,7 @@ def _settle_momentum_core(asc, entry_idx, entry_price, sell_signals):
 
 
 def _settle_levels_core(asc, entry_idx, entry_price, win_bars, window, target, stop, entry_bar):
-    """价位结算（普林格/超短及历史口径）：逐根先判止损再判止盈，未触发按窗口末收盘。"""
+    """价位结算（超短及历史口径）：逐根先判止损再判止盈，未触发按窗口末收盘。"""
     path: list[dict] = []
     triggered = False
     outcome: str | None = None
@@ -258,7 +321,7 @@ def settle(pred: dict, bars: list[dict], window: int = VERIFY_WINDOW,
       · **动能(momentum)** —— 持有到动能模型首个**卖点信号**，按信号**次日开盘价**退出
         计算收益（不挂止盈止损）。卖点信号可由 ``momentum_signals`` 预传（同一只股票
         批量结算时只算一次），未传则内部用 ``_momentum_sell_signals`` 现算。
-      · **其它(pring/ultra/历史)** —— 逐根先判止损再判止盈，未触发按固定窗口末收盘。
+      · **其它(ultra/历史)** —— 逐根先判止损再判止盈，未触发按固定窗口末收盘。
     无论哪种，窗口反事实指标(window_return/mfe/mae/horizon_returns)口径不变。
     """
     pred_date = str(pred.get("date") or "")
@@ -282,7 +345,7 @@ def settle(pred: dict, bars: list[dict], window: int = VERIFY_WINDOW,
         sigs = momentum_signals if momentum_signals is not None else _momentum_sell_signals(asc)
         (path, settled, outcome, final_return, actual_close,
          trigger_date, hold_days, settle_date) = _settle_momentum_core(
-            asc, entry_idx, entry_price, sigs)
+            asc, entry_idx, entry_price, sigs, stop=stop, target=target)
     else:
         (path, settled, outcome, final_return, actual_close,
          trigger_date, hold_days, settle_date) = _settle_levels_core(
@@ -384,7 +447,7 @@ class PredictionTracker:
                      pick_strategy: str = "momentum") -> None:
         """Persist a strategy's picks as predictions.
 
-        ``pick_strategy`` 标明这批荐股来自哪种 AI 策略(momentum|pring)，让验证页能
+        ``pick_strategy`` 标明这批荐股来自哪种 AI 策略(momentum|ultra|probe)，让验证页能
         区分并分别统计胜率。主键防覆盖：momentum 沿用 ``{date}_{code}`` 兼容历史；
         其它策略加策略前缀 ``{date}_{strategy}_{code}``，使同日同股的不同策略荐股
         各成一行、互不覆盖。
@@ -545,7 +608,7 @@ class PredictionTracker:
         """Accuracy stats + grouped breakdowns (荐股策略 / 命中策略 / 置信度 / 风险) +
         benchmark excess. Win rate excludes neutral (持平) from the denominator.
 
-        ``pick_strategy`` 给定时只统计该 AI 荐股策略(momentum|pring)的样本。
+        ``pick_strategy`` 给定时只统计该 AI 荐股策略(momentum|ultra|probe)的样本。
         """
         _migrate_legacy_once()
         preds = [p for p in _db.predictions_all() if p.get("verified")]
@@ -588,9 +651,13 @@ class PredictionTracker:
         beat_bench = sum(1 for a, b in paired if a > b)
         beat_rate = round(beat_bench / len(paired) * 100, 1) if paired else None
 
-        # 按 AI 荐股策略（momentum / pring）—— 区分「哪种荐股」的胜率对比
+        # 按 AI 荐股策略 —— 区分「哪种荐股」的胜率对比（含已下线策略的历史样本）
         from collections import defaultdict
-        _PICK_STRAT_CN = {"momentum": "动能买点", "pring": "普林格KST周期"}
+        _PICK_STRAT_CN = {
+            "momentum": "动能买点", "pring": "普林格KST周期",
+            "ultra": "超短量价", "probe": "试盘点", "dip": "大跌抄底",
+            "ambush": "低吸埋伏", "addsig": "补仓信号", "quant": "量化决策",
+        }
         ps_groups: dict[str, list] = defaultdict(list)
         for p in preds:
             ps_groups[p.get("pick_strategy") or "momentum"].append(p)
@@ -802,23 +869,38 @@ class PredictionTracker:
 
     @staticmethod
     def get_strategy_winrate(pick_strategy: str | None = None) -> dict:
-        """某策略「今日胜率」多周期面板：实时 + 持有 3/7/30 个交易日。
+        """某策略多周期命中率面板：实时 / 昨日 / 持有 3/7/30 个交易日。
 
-        - **实时**：今日该策略的推荐，按「今日**开盘价**买入 → 当前**现价**」算收益，
-          胜=收益>0。开盘价/现价取自 stock_quote 快照(open/price)；今日尚未给出
-          open 的票不计入。
-        - **3/7/30 日**：对该策略**所有已结算**推荐，复用 ``settle()`` 落库的
+        口径（胜=收益>0，负=收益<0，持平不计入分母）：
+        - **实时**：今日推荐，今日**开盘价**买入 -> 当前**现价**（stock_quote
+          open/price）。今日尚未给出 open 的票不计入。
+        - **昨日**：最近一个过去推荐日那批，**该日开盘价**(=落库 ``entry_price``)
+          买入 -> 当前**现价**(stock_quote price)。entry_price 缺失则不计入。
+        - **3/7/30 日(滚动统计)**：对该策略**所有已满 N 日窗口**的推荐(不限是否
+          ``verified``、不限是否触发止盈止损)，复用 ``settle()`` 落库的
           ``horizon_returns``（进场日开盘价买入、持有 N 个交易日后按当日收盘退出、
-          无止盈止损）聚合胜率 + 平均收益。今日票尚未满 N 日、缺该窗口，自然不计入。
+          无止盈止损）累积聚合胜率 + 平均收益。每个已满 N 日窗口的历史推荐日批次
+          都贡献样本 -> 滚动统计。今日票尚未满 N 日、缺该窗口，自然不计入。
 
-        ``pick_strategy`` 为 None 时合并所有策略（首页「策略命中率」卡用）。
+        ``pick_strategy`` 为 None 时合并所有策略（AI 荐股页「全部」口径用）。
         """
         _migrate_legacy_once()
         today_s = _dt.date.today().isoformat()
         preds = _db.predictions_all()
         if pick_strategy:
             preds = [p for p in preds if (p.get("pick_strategy") or "momentum") == pick_strategy]
+        horizons = PredictionTracker._compute_horizons(preds, today_s)
+        return {"pick_strategy": pick_strategy or "all", "date": today_s,
+                "horizons": horizons}
 
+    @staticmethod
+    def _compute_horizons(preds: list[dict], today_s: str) -> list[dict]:
+        """对给定 preds 子集算多周期命中率 horizons(实时/昨日/3/7/30)。
+
+        供 ``get_strategy_winrate``(单策略/合并)与 ``get_strategies_breakdown``
+        (3 策略)复用,避免各自重复读全量 ``predictions_all()``。口径见
+        ``get_strategy_winrate`` 文档。
+        """
         horizons: list[dict] = []
 
         # ── 实时：今日推荐 开盘价→现价 ──────────────────────────────────
@@ -844,11 +926,35 @@ class PredictionTracker:
                       avg_change=round(sum(rts) / len(rts), 2) if rts else None)
         horizons.append(rt)
 
-        # ── 持有 N 个交易日聚合（已结算样本，复用 horizon_returns）────────
-        verified = [p for p in preds if p.get("verified")]
+        # ── 昨日：最近一个过去推荐日那批 entry_price->现价 ────────────────
+        past = [p for p in preds if p.get("date", "") < today_s]
+        recent_date = max((p.get("date", "") for p in past), default=None)
+        y_picks = [p for p in past if p.get("date", "") == recent_date] if recent_date else []
+        yd = {"key": "yesterday", "label": "昨日", "is_realtime": False,
+              "total": len(y_picks), "evaluated": 0, "win": 0, "loss": 0,
+              "neutral": 0, "win_rate": None, "avg_change": None, "date": recent_date}
+        if y_picks:
+            codes = [p["code"] for p in y_picks if p.get("code")]
+            qmap = _db.quote_get_many(codes) if codes else {}
+            ys = []
+            for p in y_picks:
+                ep = _safe_float(p.get("entry_price"))
+                q = qmap.get(p.get("code", "")) or {}
+                cur = _safe_float(q.get("price"))
+                if ep and ep > 0 and cur is not None:
+                    ys.append((cur - ep) / ep * 100)
+            wins = sum(1 for c in ys if c > 0)
+            loss = sum(1 for c in ys if c < 0)
+            dec = wins + loss
+            yd.update(evaluated=len(ys), win=wins, loss=loss, neutral=len(ys) - dec,
+                      win_rate=round(wins / dec * 100, 1) if dec else None,
+                      avg_change=round(sum(ys) / len(ys), 2) if ys else None)
+        horizons.append(yd)
+
+        # ── 持有 N 个交易日滚动聚合（所有已满 N 日窗口的推荐，复用 horizon_returns）──
         _LBL = {"3": "3日", "7": "7日", "30": "30日"}
         for h in ("3", "7", "30"):
-            rs = [v for p in verified
+            rs = [v for p in preds
                   if (v := (p.get("horizon_returns") or {}).get(h)) is not None]
             wins = sum(1 for v in rs if v > 0)
             loss = sum(1 for v in rs if v < 0)
@@ -861,8 +967,31 @@ class PredictionTracker:
                 "avg_change": round(sum(rs) / len(rs), 2) if rs else None,
             })
 
-        return {"pick_strategy": pick_strategy or "all", "date": today_s,
-                "horizons": horizons}
+        return horizons
+
+    @staticmethod
+    def get_strategies_breakdown() -> dict:
+        """首页「策略命中率」卡的三策略各自多周期命中率面板。
+
+        固定展示 动能买点(momentum)/超短量价(ultra)/补仓信号(addsig) 三个主力策略。
+        一次读全量 ``predictions_all()`` 后按策略切片分别计算,避免前端发 3 次请求
+        各读一遍全量。返回 ``strategies: [{key, label, horizons}]``,horizons 结构
+        与 ``get_strategy_winrate`` 一致(实时/昨日/3/7/30)。策略标签内联,不反向
+        依赖 ``api.routes.ai_picks``(prediction 层不应 import api 层)。
+        """
+        _migrate_legacy_once()
+        today_s = _dt.date.today().isoformat()
+        preds = _db.predictions_all()
+        # 首页卡只放主力三策略：试盘点/大跌抄底/低吸埋伏偏小众，留在荐股页 6 tab
+        _STRATS = {"momentum": "动能买点", "ultra": "超短量价", "addsig": "补仓信号"}
+        strategies = []
+        for key, label in _STRATS.items():
+            sub = [p for p in preds if (p.get("pick_strategy") or "momentum") == key]
+            strategies.append({
+                "key": key, "label": label,
+                "horizons": PredictionTracker._compute_horizons(sub, today_s),
+            })
+        return {"date": today_s, "strategies": strategies}
 
     @staticmethod
     def backfill_hit_strategies() -> int:

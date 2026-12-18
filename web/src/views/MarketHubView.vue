@@ -11,10 +11,6 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
         行业板块
       </button>
-      <button :class="['hub-tab', tab === 'crowding' ? 'active' : '']" @click="switchTab('crowding')">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 5-6"/></svg>
-        板块拥挤度
-      </button>
       <div class="tab-spacer"></div>
       <button class="btn-refresh" @click="refreshCurrent" :disabled="isLoading">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" :class="{ spin: isLoading }"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
@@ -250,11 +246,6 @@
       <SectorBoardPanel />
     </template>
 
-    <!-- ════════════ TAB: 板块拥挤度 ════════════ -->
-    <template v-if="tab === 'crowding'">
-      <SectorCrowdingPanel />
-    </template>
-
   </div>
 </template>
 
@@ -264,7 +255,6 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import SectorBoardPanel from '../components/SectorBoardPanel.vue'
-import SectorCrowdingPanel from '../components/SectorCrowdingPanel.vue'
 
 const route  = useRoute()
 const router = useRouter()
@@ -530,9 +520,10 @@ function fmtVol(v) {
 
 onMounted(async () => {
   // 深链:?tab=sector 或 ?sector=* → 行业板块;否则大盘行情
+  // 拥挤度已独立成页(/sector-crowding),旧 ?tab=crowding 深链重定向过去
   const initTab = route.query.tab
   if (initTab === 'crowding') {
-    tab.value = 'crowding'
+    router.replace('/sector-crowding')
   } else if (initTab === 'sector' || route.query.sector) {
     tab.value = 'sector'
   } else {
@@ -545,10 +536,10 @@ onMounted(async () => {
 .market-hub { padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; min-height: 100%; }
 
 /* ── Tab bar ── */
-.hub-tabs { display: flex; align-items: center; gap: 3px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 3px; align-self: flex-start; width: 100%; }
-.hub-tab { display: flex; align-items: center; gap: 6px; padding: 7px 16px; border-radius: calc(var(--radius-md) - 2px); background: transparent; border: none; color: var(--text-3); font-size: 13px; cursor: pointer; transition: all 0.15s; }
+.hub-tabs { display: flex; align-items: center; gap: 2px; background: rgba(23, 35, 61, 0.06); border: none; border-radius: 10px; padding: 3px; align-self: flex-start; width: 100%; }
+.hub-tab { display: flex; align-items: center; gap: 6px; padding: 6px 16px; border-radius: 8px; background: transparent; border: none; color: var(--text-2); font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all 0.15s; }
 .hub-tab:hover { color: var(--text-1); }
-.hub-tab.active { background: var(--bg-elevated); color: var(--text-1); box-shadow: 0 1px 3px rgba(15,23,42,0.12); }
+.hub-tab.active { background: var(--bg-surface); color: var(--text-1); box-shadow: 0 1px 3px rgba(23,35,61,0.14), 0 0 0 1px rgba(23,35,61,0.05); }
 .tab-spacer { flex: 1; }
 .btn-refresh { display: flex; align-items: center; gap: 5px; padding: 6px 12px; border-radius: var(--radius-md); border: 1px solid var(--border); background: transparent; color: var(--text-2); font-size: 12px; cursor: pointer; }
 .btn-refresh:hover { border-color: var(--accent); color: var(--accent); }
@@ -567,15 +558,16 @@ onMounted(async () => {
 
 /* ── Index row ── */
 .index-row { display: flex; gap: 12px; flex-wrap: wrap; }
-.index-card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px 20px; min-width: 150px; flex: 1; }
+.index-card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px 20px; min-width: 150px; flex: 1; transition: transform 0.15s ease, box-shadow 0.15s ease; }
+.index-card:hover { transform: translateY(-1px); box-shadow: 0 3px 10px rgba(23,32,54,0.08); }
 .index-card.up   { border-color: rgba(239,68,68,0.3); }
 .index-card.down { border-color: rgba(34,197,94,0.3); }
 .idx-name  { font-size: 12px; color: var(--text-3); margin-bottom: 6px; }
 .idx-price { font-size: 22px; font-weight: 700; color: var(--text-1); }
 .idx-change { display: flex; align-items: baseline; gap: 6px; margin-top: 4px; }
 .idx-pct { font-size: 14px; font-weight: 700; }
-.idx-pct.up   { color: #dc2626; }
-.idx-pct.down { color: #16a34a; }
+.idx-pct.up   { color: var(--profit); }
+.idx-pct.down { color: var(--loss); }
 .idx-abs { font-size: 12px; color: var(--text-3); }
 .idx-vol { font-size: 11px; color: var(--text-3); margin-top: 6px; }
 .idx-empty { display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--text-3); }
@@ -603,8 +595,8 @@ onMounted(async () => {
 .dist-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; height: 100%; position: relative; }
 .dist-cnt { font-size: 9px; color: var(--text-3); line-height: 1; }
 .dist-bar { width: 100%; border-radius: 2px 2px 0 0; min-height: 2px; transition: height 0.3s; }
-.dist-bar.up   { background: #dc2626; }
-.dist-bar.down { background: #16a34a; }
+.dist-bar.up   { background: var(--profit); }
+.dist-bar.down { background: var(--loss); }
 .dist-bar.flat { background: var(--text-3); }
 .dist-lbl { font-size: 8.5px; color: var(--text-3); white-space: nowrap; transform: scale(0.92); }
 
@@ -753,6 +745,8 @@ onMounted(async () => {
 
 @media (max-width: 768px) {
   .market-hub { padding: 10px 12px; }
+  /* 面板内边距收窄（pulse-bar 在下方另有覆盖） */
+  .panel { padding: 12px; }
   .hub-tabs { overflow-x: auto; flex-wrap: nowrap; }
   .hub-tab { white-space: nowrap; flex-shrink: 0; padding: 7px 12px; }
   .two-col { grid-template-columns: 1fr; }

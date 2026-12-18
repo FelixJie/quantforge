@@ -11,6 +11,7 @@
 数据源：东方财富 datacenter（与 stock_analysis._fetch_financials 同host，本环境可用）：
   · 业绩报表 RPT_LICO_FN_CPD —— 全市场已披露财报，含公告日 NOTICE_DATE、净利同比 SJLTZ、行业 PUBLISHNAME。
   · 业绩预告 RPT_PUBLIC_OP_NEWPREDICT —— 含公告日、归母净利同比增幅区间/中值 INCREASE_JZ。
+  · 预约披露时间表 RPT_PUBLIC_BS_APPOIN —— 当季全市场预约/实际披露日（披露日历板块用）。
 
 「断层」判定走本地日 K 缓存（市场 K 线预热器已灌库）：取公告日**之后首个交易日**，
 判断其相对前一交易日收盘是否高开 ≥3% 且当日收阳线（收盘 > 开盘）。
@@ -24,6 +25,9 @@ from loguru import logger
 
 # ── 阈值 ─────────────────────────────────────────────────────────────────────
 GROWTH_MIN = 20.0      # 净利润同比增长下限(%)——「业绩超预期」的近似替代
+LOSS_MAX = -20.0       # 净利润同比下降阈值(%)——低于此值视为大幅下滑/预亏（与季报预亏板块对称）
+# 东财业绩预告 PREDICT_TYPE 标准值中属于「预亏/下滑」口径者（扭亏=由亏转盈=好转，排除）
+LOSS_PREDICT_TYPES = ("预减", "首亏", "续亏")
 GAP_MIN = 3.0          # 公告后首个交易日高开下限(%)
 RECENT_DAYS = 120      # 断层日须落在近 N 个自然日内（覆盖当季披露窗，避免翻出陈旧断层）
 _PAGE_SIZE = 500
@@ -338,6 +342,188 @@ def fetch_forecasts(period: str) -> list[dict]:
             "source": "预告", "period_label": label,
         })
     return out
+
+
+def fetch_forecasts_loss(period: str) -> list[dict]:
+    """业绩预告 → 预亏/下滑公告清单（归母净利口径）。
+
+    与 ``fetch_forecasts`` 同源，但纳入「预亏」口径：预告类型 ∈ {预减, 首亏, 续亏}
+    （扭亏=好转，排除）**或** 净利同比增幅中值 < ``LOSS_MAX``（大幅下滑）。growth 为负数。
+    每项结构与 ``fetch_forecasts`` 一致。
+    """
+    raw = _fetch_pages(
+        "RPT_PUBLIC_OP_NEWPREDICT", period,
+        "SECURITY_CODE,SECURITY_NAME_ABBR,NOTICE_DATE,PREDICT_FINANCE_CODE,"
+        "ADD_AMP_LOWER,ADD_AMP_UPPER,INCREASE_JZ,PREDICT_TYPE,FORECAST_STATE",
+        "NOTICE_DATE",
+    )
+    label = _period_label(period)
+    out: list[dict] = []
+    for row in raw:
+        # 只看归母净利润口径（004）
+        if (row.get("PREDICT_FINANCE_CODE") or "") != "004":
+            continue
+        code = (row.get("SECURITY_CODE") or "").strip()
+        name = (row.get("SECURITY_NAME_ABBR") or "").strip()
+        if not code or "ST" in name.upper() or "退" in name:
+            continue
+        predict_type = (row.get("PREDICT_TYPE") or "").strip()
+        growth = _safe_float(row.get("INCREASE_JZ"))
+        if growth is None:
+            lo = _safe_float(row.get("ADD_AMP_LOWER"))
+            hi = _safe_float(row.get("ADD_AMP_UPPER"))
+            if lo is not None and hi is not None:
+                growth = (lo + hi) / 2.0
+        # 预亏口径：明确预亏类型 或 大幅下滑（growth < LOSS_MAX）；其余跳过
+        is_loss_type = predict_type in LOSS_PREDICT_TYPES
+        is_big_drop = growth is not None and growth < LOSS_MAX
+        if not (is_loss_type or is_big_drop):
+            continue
+        notice = str(row.get("NOTICE_DATE") or "")[:10]
+        if not notice:
+            continue
+        out.append({
+            "code": code, "name": name,
+            "industry": None, "sector": None,
+            "growth": round(growth, 1) if growth is not None else None,
+            "notice_date": notice,
+            "predict_type": predict_type,
+            "source": "预告", "period_label": label,
+        })
+    return out
+
+
+# ── 披露日历：预约披露时间表（未来预约 + 已披露，按时间排列，提前埋伏用）──────────
+
+def fetch_disclosure_calendar(period: str) -> dict:
+    """预约披露时间表（RPT_PUBLIC_BS_APPOIN）→ 当季披露日历。
+
+    返回 ``{upcoming, published, total_rows}``：
+    · upcoming：未披露（无实际披露日），按**预约披露日升序**——越靠前越临近披露；
+      每项 {code, name, date(预约日), first_date(首次预约), changed(是否改期),
+            board(东财板块/行业), market, days(距今天数,逾期为负)}。
+    · published：已披露（有实际披露日），按**实际披露日降序**——最新公布在前；
+      每项 {code, name, date(实际披露日), board, market}。
+    含 ST / 北交所（日历为客观披露事实，不做业绩口径过滤，与断层/预增榜不同）。
+    """
+    import time
+
+    import requests
+
+    headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://data.eastmoney.com/"}
+    raw: list[dict] = []
+    page, total_pages = 1, 1
+    while page <= total_pages and page <= 30:      # 全市场约 5500 家 ≈ 12 页
+        result = None
+        for attempt in range(3):
+            try:
+                r = requests.get(
+                    "https://datacenter-web.eastmoney.com/api/data/v1/get",
+                    params={
+                        "reportName": "RPT_PUBLIC_BS_APPOIN", "columns": "ALL",
+                        "sortColumns": "APPOINT_PUBLISH_DATE", "sortTypes": "1",
+                        "pageSize": str(_PAGE_SIZE), "pageNumber": str(page),
+                        "source": "DataCenter", "client": "WEB",
+                        "filter": f"(REPORT_DATE='{period}')",
+                    },
+                    headers=headers, timeout=_TIMEOUT,
+                )
+                result = (r.json() or {}).get("result") or {}
+                break
+            except Exception as e:
+                logger.warning(
+                    f"jegap: calendar APPOIN page {page} try{attempt + 1} failed: {e}")
+                time.sleep(0.6)
+        if result is None:
+            break
+        data = result.get("data") or []
+        if not data:
+            break
+        raw.extend(data)
+        total_pages = result.get("pages") or 1
+        page += 1
+
+    today = _dt.date.today()
+    upcoming: list[dict] = []
+    published: list[dict] = []
+    for row in raw:
+        code = (row.get("SECURITY_CODE") or "").strip()
+        name = (row.get("SECURITY_NAME_ABBR") or "").strip()
+        if not code:
+            continue
+        board = (row.get("BOARD_NAME") or "").strip()
+        market = (row.get("TRADE_MARKET") or "").strip()
+        actual = str(row.get("ACTUAL_PUBLISH_DATE") or "")[:10]
+        appoint = (str(row.get("APPOINT_PUBLISH_DATE") or "")[:10]
+                   or str(row.get("FIRST_APPOINT_DATE") or "")[:10])
+        first = str(row.get("FIRST_APPOINT_DATE") or "")[:10]
+        if actual:
+            published.append({
+                "code": code, "name": name, "date": actual,
+                "board": board, "market": market,
+            })
+        elif appoint:
+            days = None
+            try:
+                days = (_dt.date.fromisoformat(appoint) - today).days
+            except Exception:
+                pass
+            upcoming.append({
+                "code": code, "name": name, "date": appoint,
+                "first_date": first or appoint,
+                "changed": bool(first and appoint and first != appoint),
+                "board": board, "market": market, "days": days,
+            })
+    upcoming.sort(key=lambda x: (x["date"], x["code"]))
+    published.sort(key=lambda x: (x["date"], x["code"]), reverse=True)
+    return {"upcoming": upcoming, "published": published, "total_rows": len(raw)}
+
+
+def fetch_forecast_info_map(period: str) -> dict[str, dict]:
+    """当季业绩预告富信息 ``{code: {type, notice_date, content, reason, add_low, add_high}}``。
+
+    口径规则同下（净利 004>003 优先、同口径最新一次）；额外带公告日期、
+    预告原文摘要（PREDICT_CONTENT）、变动原因（CHANGE_REASON_EXPLAIN）、
+    净利同比增幅区间（ADD_AMP_LOWER/UPPER），供披露日历点开看预告详情。
+    """
+    raw = _fetch_pages(
+        "RPT_PUBLIC_OP_NEWPREDICT", period,
+        "SECURITY_CODE,PREDICT_TYPE,PREDICT_FINANCE_CODE,NOTICE_DATE,"
+        "PREDICT_CONTENT,CHANGE_REASON_EXPLAIN,ADD_AMP_LOWER,ADD_AMP_UPPER",
+        "NOTICE_DATE",
+    )
+    prio = {"004": 0, "003": 1}
+    out: dict[str, dict] = {}
+    rank: dict[str, int] = {}
+    for row in raw:
+        code = (row.get("SECURITY_CODE") or "").strip()
+        t = (row.get("PREDICT_TYPE") or "").strip()
+        if not code or not t:
+            continue
+        fin = (row.get("PREDICT_FINANCE_CODE") or "").strip()
+        r = prio.get(fin, 2)
+        # 高优先口径（或同口径首见=最新）才覆盖
+        if code not in out or r < rank.get(code, 99):
+            out[code] = {
+                "type": t,
+                "notice_date": (str(row.get("NOTICE_DATE") or ""))[:10],
+                "content": (row.get("PREDICT_CONTENT") or "").strip(),
+                "reason": (row.get("CHANGE_REASON_EXPLAIN") or "").strip(),
+                "add_low": row.get("ADD_AMP_LOWER"),
+                "add_high": row.get("ADD_AMP_UPPER"),
+            }
+            rank[code] = r
+    return out
+
+
+def fetch_forecast_type_map(period: str) -> dict[str, str]:
+    """当季业绩预告 ``{code: 预告类型}``（不限预增/预亏，供披露日历标注）。
+
+    同一公司可能按多个指标各发一条（004=归母净利、003=扣非、005=营收、006=EPS），
+    取**净利口径优先**（004>003，语义与断层/预增榜一致），无净利口径再取其它指标；
+    同口径多次发布（修订）时取**最新一次**（接口按公告日降序，setdefault 保留首见=最新）。
+    """
+    return {c: v["type"] for c, v in fetch_forecast_info_map(period).items()}
 
 
 # ── 断层检测 ─────────────────────────────────────────────────────────────────

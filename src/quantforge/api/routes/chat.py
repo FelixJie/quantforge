@@ -522,8 +522,8 @@ async def _build_sector_context(last_user: str) -> str:
 
     try:
         from quantforge.api.routes import sector
-        industry = await sector._sina_boards_cached()
-        # 概念**只用同花顺指数**(概念页/预热器落库的 sector_boards)，不回退新浪
+        # 行业=同花顺行业(与板块页同一口径,快照读);概念只用同花顺指数
+        industry = sector._industry_boards_snapshot()
         concept = sector.cached_concept_boards()
     except Exception as e:  # noqa: BLE001
         logger.warning(f"chat: sector context fetch failed: {e}")
@@ -897,6 +897,47 @@ async def _build_news_context(codes: list[str], use_web: bool) -> str:
     return "\n".join(lines) if hit else ""
 
 
+async def _build_web_search_context(last_user: str, use_web: bool) -> str:
+    """勾选「查询外网」时，用用户问题调必应通用搜索，拼成上下文。
+
+    与 ``_build_news_context`` 不同：不要求识别到个股，任意问题都搜。
+    必应支持自然语言查询，故不做 LLM 关键词改写（省一次调用、降延迟）。
+    失败静默返回空，不影响主对话（额度用尽/鉴权错/超时均在此降级）。
+    """
+    if not use_web or not (last_user or "").strip():
+        return ""
+
+    from quantforge.data.feed import web_search
+
+    try:
+        # query 取原文前 200 字：必应支持自然语言，无需预改写；过长截断避免脏字符。
+        results = await asyncio.to_thread(web_search.search, last_user[:200], 8)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"chat: web search failed ({type(e).__name__}: {e})")
+        return ""
+
+    if not results:
+        return ""
+
+    lines = ["\n\n[联网搜索结果(必应) - 刚抓取的全网网页，可据此补充最新资讯/政策/宏观，"
+             "注意时效与来源权威性，与上面本地数据相互印证]"]
+    for r in results[:6]:
+        title = (r.get("title") or "").strip()
+        site = (r.get("site") or "").strip()
+        date = (r.get("date") or "").strip()
+        snippet = (r.get("snippet") or "").strip()
+        url = (r.get("url") or "").strip()
+        meta = " ".join(p for p in (site, date) if p)
+        head = f"{title}（{meta}）" if meta else title
+        if head:
+            lines.append(f"  · {head}".rstrip())
+        if snippet:
+            lines.append(f"    {snippet}")
+        if url:
+            lines.append(f"    链接：{url}")
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------------------
 # 自然语言选股（问财式）：识别选股意图 → LLM 解析条件 → 跑全市场快照出名单
 # ---------------------------------------------------------------------------
@@ -928,10 +969,12 @@ _SCREEN_PARSE_SYSTEM = (
 
 async def _parse_screen(text: str, account: str | None) -> dict:
     """用一次轻量 LLM 调用把 NL 选股需求解析为结构化条件；失败返回空。"""
-    from quantforge.api.ai_client import chat as ai_chat
+    from quantforge.api.ai_client import chat as ai_chat, get_chat_provider
     try:
+        # disable_reasoning：GLM-5.2 这类推理模型若开着思考，会吃光 240 的小预算致正文空。
         raw = await ai_chat(_SCREEN_PARSE_SYSTEM, text[:300], max_tokens=240,
-                            caller="chat_screen", account=account, timeout=25)
+                            caller="chat_screen", account=account, timeout=25,
+                            provider=get_chat_provider(), disable_reasoning=True)
     except Exception as e:  # noqa: BLE001
         logger.debug(f"chat screen parse failed: {e}")
         return {}
@@ -1118,11 +1161,12 @@ async def _gen_followups(last_user: str, answer: str, account: str | None) -> li
     """最佳努力地生成 3 个追问建议；任何失败都静默返回空（不影响主回答）。"""
     if not answer or len(answer) < 40:
         return []
-    from quantforge.api.ai_client import chat as ai_chat
+    from quantforge.api.ai_client import chat as ai_chat, get_chat_provider
     user = f"用户问题：{last_user[:200]}\n\n助手回答：{answer[:1200]}"
     try:
         raw = await ai_chat(_FOLLOWUP_SYSTEM, user, max_tokens=150,
-                            caller="chat_suggest", account=account, timeout=20)
+                            caller="chat_suggest", account=account, timeout=20,
+                            provider=get_chat_provider(), disable_reasoning=True)
     except Exception as e:  # noqa: BLE001
         logger.debug(f"chat followups failed: {e}")
         return []
@@ -1146,7 +1190,7 @@ async def chat_stream_endpoint(
 
     带有效登录态时把 token 用量记到该账号名下（后台模块据此统计）。
     """
-    from quantforge.api.ai_client import chat_stream
+    from quantforge.api.ai_client import chat_stream, get_chat_provider, is_reasoning_provider
 
     account = current_user["username"] if current_user else None
     user_id = current_user.get("id") if current_user else None
@@ -1183,11 +1227,12 @@ async def chat_stream_endpoint(
             _build_research_context(terms),
             _build_watchlist_context(last_user, user_id),
             _build_news_context(codes, req.use_web),
+            _build_web_search_context(last_user, req.use_web),
             _build_screen_context(last_user, account),
         )
         # 与 ctxs 同序的来源标签：非空者计入「溯源」
         _labels = ["实时行情", "技术面/K线", "资金面", "财务报表", "机构预期",
-                   "板块行情", "行业研报", "用户自选", "实时资讯(联网)", "选股结果"]
+                   "板块行情", "行业研报", "用户自选", "实时资讯(联网)", "联网搜索", "选股结果"]
         for ctx, label in zip(ctxs, _labels):
             if ctx:
                 system = system + ctx
@@ -1196,7 +1241,10 @@ async def chat_stream_endpoint(
     # 深度分析模式：追加结构化推理要求 + 放大输出预算
     if req.deep:
         system = system + _DEEP_SUFFIX
-    max_tokens = 4096 if req.deep else 2048
+    cp = get_chat_provider()
+    # 推理模型(GLM-5.2)的思考过程占 max_tokens 预算，需放大；非推理模型保持原值。
+    max_tokens = (12288 if req.deep else 8192) if is_reasoning_provider(cp) \
+        else (4096 if req.deep else 2048)
 
     # 前端用：识别到的个股(画迷你图) + 实际数据来源(溯源标签)
     meta = {"stocks": [c.zfill(6) for c in codes[:3]], "sources": sources}
@@ -1206,10 +1254,14 @@ async def chat_stream_endpoint(
         try:
             # 先推一条 meta（个股代码 + 数据来源），让前端即时画图/显示来源
             yield f"data: {json.dumps({'meta': meta}, ensure_ascii=False)}\n\n"
-            async for delta in chat_stream(messages, system=system, max_tokens=max_tokens,
-                                           caller="chat", account=account):
-                parts.append(delta)
-                yield f"data: {json.dumps({'delta': delta}, ensure_ascii=False)}\n\n"
+            async for ev in chat_stream(messages, system=system, max_tokens=max_tokens,
+                                        caller="chat", account=account, provider=cp):
+                if ev.get("type") == "reasoning":
+                    # 思考过程单独推送(前端折叠展示)，不计入 parts、不进存档正文
+                    yield f"data: {json.dumps({'reasoning': ev['delta']}, ensure_ascii=False)}\n\n"
+                else:
+                    parts.append(ev["delta"])
+                    yield f"data: {json.dumps({'delta': ev['delta']}, ensure_ascii=False)}\n\n"
             # 主回答完成 → 追问建议（LLM 生成优先，失败/空则确定性兜底，保证模块常驻）
             answer = "".join(parts)
             sugg: list[str] = []

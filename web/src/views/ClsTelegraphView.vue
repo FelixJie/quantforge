@@ -1,7 +1,7 @@
 <template>
   <div class="cls-page">
-    <div class="page-head">
-      <h2 class="page-title">📡 财联社电报</h2>
+    <div class="qf-page-head">
+      <div class="qf-title">财联社电报 <span class="qf-en">CLS Telegraph</span></div>
       <div class="cls-filters" v-if="!searchMode">
         <button :class="['mtab', clsCategory === '' ? 'active' : '']" @click="switchClsCategory('')">全部</button>
         <button :class="['mtab', clsCategory === 'red' ? 'active' : '']" @click="switchClsCategory('red')">重点</button>
@@ -38,11 +38,13 @@
         <div v-else class="summary-text text-3">AI 暂未给出综述，可点「重新分析」重试。</div>
         <div v-if="summary.themes?.length" class="summary-block">
           <span class="summary-label">热点主题</span>
-          <span class="cls-chip subj" v-for="t in summary.themes" :key="t.name">{{ t.name }}<i v-if="t.count > 1">×{{ t.count }}</i></span>
+          <span class="cls-chip subj" v-for="t in summary.themes" :key="t.name"
+                title="搜索该主题相关电报" @click="searchSubject(t.name)">{{ t.name }}<i v-if="t.count > 1">×{{ t.count }}</i></span>
         </div>
         <div v-if="summary.hot_stocks?.length" class="summary-block">
           <span class="summary-label">高频个股</span>
-          <span class="cls-chip stock" v-for="s in summary.hot_stocks" :key="s.name">{{ s.name }}<i>×{{ s.count }}</i></span>
+          <span class="cls-chip stock" v-for="s in summary.hot_stocks" :key="s.name"
+                :title="s.code ? '查看个股详情' : '搜索相关电报'" @click="s.code ? openStock(s) : searchSubject(s.name)">{{ s.name }}<i>×{{ s.count }}</i></span>
         </div>
         <div class="summary-foot text-3">基于最近 {{ summary.count }} 条电报 · {{ fmtUpdated(summary.updated_at) }}</div>
       </template>
@@ -58,26 +60,42 @@
         <span class="spinner"></span><span class="text-2">加载中...</span>
       </div>
       <template v-else-if="clsItems.length">
-        <div class="cls-timeline">
+        <div class="cls-timeline" ref="timelineRef" @scroll="onTimelineScroll">
+          <!-- 新电报提示条(吸顶) -->
+          <button v-if="pendingCount" class="cls-newbar" @click="applyPending()">
+            🔔 {{ pendingCount }} 条新电报 · 点击查看 <i>▾</i>
+          </button>
           <div v-for="item in clsItems" :key="item.id"
                :class="['cls-item', { 'is-red': item.is_red, 'is-new': item._isNew }]"
-               @click="item._expanded = !item._expanded">
-            <div class="cls-time">{{ item.time }}</div>
+               @click="onItemClick(item)">
+            <div class="cls-time" :title="item.date || item.time">{{ item.time }}</div>
             <div class="cls-body">
               <div class="cls-text">
                 <span v-if="item._isNew" class="new-badge">NEW</span>
                 <span :class="['sdot', item.sentiment]"></span>
-                <span class="cls-title" v-html="highlight(item.title)"></span>
+                <div class="cls-main">
+                  <div v-if="item._head || item._badge" class="cls-head">
+                    <span v-if="item._badge" class="cls-badge">{{ item._badge }}</span>
+                    <span v-if="item._head" v-html="highlight(item._head)"></span>
+                  </div>
+                  <div v-if="item._body"
+                       :class="['cls-text-body', { lead: !item._head, clamped: bodyClamped(item) }]"
+                       v-html="highlight(item._body)"></div>
+                  <div v-if="bodyClamped(item)" class="cls-toggle" @click.stop="item._expanded = true">展开全文 ▾</div>
+                  <div v-else-if="expandable(item) && item._expanded" class="cls-toggle" @click.stop="item._expanded = false">收起 ▴</div>
+                </div>
               </div>
-              <div v-if="item._expanded && item.content && item.content !== item.title" class="cls-content" v-html="highlight(item.content)"></div>
               <div class="cls-tags" v-if="item.stocks?.length || item.subjects?.length">
-                <span class="cls-chip stock" v-for="s in item.stocks" :key="s.code || s.name">{{ s.name || s.code }}</span>
-                <span class="cls-chip subj" v-for="t in item.subjects" :key="t">{{ t }}</span>
+                <span class="cls-chip stock" v-for="s in item.stocks" :key="s.code || s.name"
+                      :title="s.code ? '查看个股详情' : ''" @click.stop="openStock(s)">{{ s.name || s.code }}</span>
+                <span class="cls-chip subj" v-for="t in item.subjects" :key="t"
+                      title="搜索该主题相关电报" @click.stop="searchSubject(t)">{{ t }}</span>
               </div>
-              <div class="cls-stats" v-if="item.reading_num || item.share_num">
-                <span v-if="item.reading_num">👁 {{ item.reading_num }}</span>
-                <span v-if="item.share_num">↗ {{ item.share_num }}</span>
-                <span v-if="item.comment_num">💬 {{ item.comment_num }}</span>
+              <div class="cls-stats" v-if="item.reading_num || item.share_num || item.comment_num || item.url">
+                <span v-if="item.reading_num">👁 {{ fmtNum(item.reading_num) }}</span>
+                <span v-if="item.share_num">↗ {{ fmtNum(item.share_num) }}</span>
+                <span v-if="item.comment_num">💬 {{ fmtNum(item.comment_num) }}</span>
+                <a v-if="item.url" :href="item.url" target="_blank" rel="noopener" class="cls-link" @click.stop>原文 ↗</a>
               </div>
             </div>
           </div>
@@ -95,14 +113,17 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { useRouter } from 'vue-router'
 import axios from 'axios'
 
+const router  = useRouter()
 const clsItems    = ref([])
 const loadingCls  = ref(false)
 const clsCategory = ref('')        // '' 全部 / 'red' 重点
 const clsCursor   = ref('')
 const clsMore     = ref(false)     // 加载更多中
+const timelineRef = ref(null)
 let clsTimer = null
 
 // ── 搜索 ──────────────────────────────────────────────────────
@@ -111,6 +132,10 @@ const activeKw   = ref('')         // 当前生效的搜索词
 const searchMode = computed(() => !!activeKw.value)
 const searchPage = ref(0)
 const hasMore    = ref(false)
+
+// ── 新电报缓冲(自动刷新不打断浏览) ────────────────────────────
+const pendingItems  = ref([])
+const pendingCount  = computed(() => pendingItems.value.length)
 
 // ── 汇总分析 ──────────────────────────────────────────────────
 const showSummary    = ref(false)
@@ -134,10 +159,41 @@ function fmtUpdated(iso) {
   if (!iso) return ''
   return iso.replace('T', ' ').slice(5, 16)
 }
+function fmtNum(n) {
+  n = Number(n) || 0
+  if (n >= 10000) return (n / 10000).toFixed(1).replace(/\.0$/, '') + '万'
+  return n ? String(n) : ''
+}
 function sentClass(level) {
   if (level && level.includes('bull')) return 'pos'
   if (level && level.includes('bear')) return 'neg'
   return 'neu'
+}
+
+// ── 标题/正文拆分 ─────────────────────────────────────────────
+// content 常以【标题】开头；title 有时是 content 前 40 字硬截断。
+// 拆出干净标题头 + 正文，避免重复展示与断句截断。
+function normClsItem(i, expanded = false) {
+  const c = String(i.content || '').trim()
+  const t = String(i.title || '').trim()
+  let head = '', body = c, badge = ''
+  const m = c.match(/^\s*【(.+?)】\s*/)
+  if (m) { head = m[1].trim(); body = c.slice(m[0].length).trim() }
+  else if (t && c.startsWith(t)) { body = c.slice(t.length).trim() || c }
+  else if (t) { head = t }
+  // 标题自带【栏目】前缀(如 风口研报·公司) → 拆成小徽标
+  const bm = head.match(/^【(.+?)】\s*(.*)$/)
+  if (bm) { badge = bm[1].trim(); head = bm[2].trim() }
+  return { ...i, _expanded: expanded, _head: head, _body: body, _badge: badge }
+}
+function expandable(it) {
+  return !it.is_red && !!it._body && it._body.length > 80
+}
+function bodyClamped(it) {
+  return !it._expanded && expandable(it)
+}
+function onItemClick(it) {
+  if (expandable(it)) it._expanded = !it._expanded
 }
 
 // ── 新增信息标记 ──────────────────────────────────────────────
@@ -163,13 +219,13 @@ function markNew(items) {
 }
 
 async function loadCls(reset = true) {
-  if (reset) { loadingCls.value = true; clsCursor.value = '' }
+  if (reset) { loadingCls.value = true; clsCursor.value = ''; pendingItems.value = [] }
   else { clsMore.value = true }
   try {
     const res = await axios.get('/api/news/cls', {
       params: { count: 40, category: clsCategory.value, last_time: reset ? '' : clsCursor.value },
     })
-    const items = (res.data.items || []).map(i => ({ ...i, _expanded: false }))
+    const items = (res.data.items || []).map(i => normClsItem(i))
     clsCursor.value = res.data.next_cursor || ''
     if (reset) clsItems.value = markNew(items)
     else {
@@ -177,6 +233,43 @@ async function loadCls(reset = true) {
       clsItems.value = [...clsItems.value, ...items.filter(i => !seen.has(i.id))]
     }
   } catch {} finally { loadingCls.value = false; clsMore.value = false }
+}
+
+// ── 自动刷新：只探测新电报，不重置已加载列表 ────────────────────
+async function checkNew() {
+  if (searchMode.value) return
+  if (!clsItems.value.length) { loadCls(true); return }
+  try {
+    const res = await axios.get('/api/news/cls', {
+      params: { count: 40, category: clsCategory.value },
+    })
+    const ids = new Set(clsItems.value.map(i => i.id))
+    const fresh = (res.data.items || [])
+      .filter(i => !ids.has(i.id))
+      .map(i => normClsItem(i))
+    markNew(fresh)
+    if (!fresh.length) return
+    // 用户在列表顶部：直接插入；否则挂起提示条
+    if ((timelineRef.value?.scrollTop ?? 0) < 120) applyPending(fresh)
+    else pendingItems.value = fresh
+  } catch {}
+}
+function applyPending(extra = null) {
+  const list = extra ?? pendingItems.value
+  if (!list.length) return
+  const ids = new Set(clsItems.value.map(i => i.id))
+  clsItems.value = [...list.filter(i => !ids.has(i.id)), ...clsItems.value]
+  pendingItems.value = []
+  nextTick(() => timelineRef.value?.scrollTo({ top: 0, behavior: 'smooth' }))
+}
+
+// ── 滚动到底自动加载 ──────────────────────────────────────────
+function onTimelineScroll() {
+  const el = timelineRef.value
+  if (!el) return
+  if (el.scrollTop + el.clientHeight < el.scrollHeight - 400) return
+  if (clsMore.value || loadingCls.value || !canLoadMore.value) return
+  loadMore()
 }
 
 function switchClsCategory(cat) {
@@ -187,13 +280,13 @@ function switchClsCategory(cat) {
 
 // ── 搜索逻辑 ──────────────────────────────────────────────────
 async function loadSearch(reset = true) {
-  if (reset) { loadingCls.value = true; searchPage.value = 0 }
+  if (reset) { loadingCls.value = true; searchPage.value = 0; pendingItems.value = [] }
   else { clsMore.value = true; searchPage.value += 1 }
   try {
     const res = await axios.get('/api/news/cls/search', {
       params: { keyword: activeKw.value, page: searchPage.value, rn: 30 },
     })
-    const items = (res.data.items || []).map(i => ({ ...i, _expanded: true }))
+    const items = (res.data.items || []).map(i => normClsItem(i, true))
     hasMore.value = !!res.data.has_more
     if (reset) clsItems.value = items
     else {
@@ -214,6 +307,16 @@ function clearSearch() {
   activeKw.value = ''
   clsItems.value = []
   loadCls(true)
+}
+function searchSubject(t) {
+  if (!t) return
+  searchKw.value = t
+  activeKw.value = t
+  loadSearch(true)
+}
+function openStock(s) {
+  if (!s?.code) return
+  router.push(`/stock/${s.code}`)
 }
 function loadMore() {
   searchMode.value ? loadSearch(false) : loadCls(false)
@@ -236,7 +339,7 @@ function toggleSummary() {
 
 onMounted(() => {
   loadCls(true)
-  clsTimer = setInterval(() => { if (!searchMode.value) loadCls(true) }, 120000)
+  clsTimer = setInterval(checkNew, 120000)
 })
 onUnmounted(() => { if (clsTimer) clearInterval(clsTimer) })
 </script>
@@ -280,26 +383,45 @@ onUnmounted(() => { if (clsTimer) clearInterval(clsTimer) })
 .cls-board { padding: 0; overflow: hidden; }
 .search-hint { display: flex; align-items: center; justify-content: space-between; padding: 9px 16px; border-bottom: 1px solid var(--border); font-size: 12px; }
 .cls-timeline { max-height: calc(100vh - 200px); overflow-y: auto; }
+
+/* 新电报提示条 */
+.cls-newbar { position: sticky; top: 0; z-index: 3; width: 100%; padding: 8px 12px; border: none; background: color-mix(in srgb, var(--accent, #f59e0b) 12%, var(--bg-surface)); color: var(--accent, #f59e0b); font-size: 12px; font-weight: 600; cursor: pointer; border-bottom: 1px solid var(--border); }
+.cls-newbar:hover { background: color-mix(in srgb, var(--accent, #f59e0b) 20%, var(--bg-surface)); }
+.cls-newbar i { font-style: normal; font-size: 10px; }
+
 .cls-item { display: flex; gap: 12px; padding: 11px 16px; border-bottom: 1px solid var(--border); cursor: pointer; transition: background 0.1s; }
 .cls-item:last-child { border-bottom: none; }
 .cls-item:hover { background: var(--bg-hover); }
+.cls-item.is-red { box-shadow: inset 3px 0 0 #dc2626; background: color-mix(in srgb, #dc2626 3%, transparent); }
 .cls-item.is-new { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .cls-time { font-size: 12px; color: var(--text-3); font-family: var(--font-mono); flex-shrink: 0; padding-top: 1px; white-space: nowrap; }
+.cls-item.is-red .cls-time { color: #dc2626; }
 .cls-body { flex: 1; min-width: 0; }
 .cls-text { display: flex; align-items: flex-start; gap: 8px; }
-.cls-title { font-size: 14px; color: var(--text-1); line-height: 1.6; }
-.cls-item.is-red .cls-title { color: #dc2626; font-weight: 600; }
-.cls-content { font-size: 13px; color: var(--text-2); line-height: 1.7; margin-top: 6px; padding-left: 15px; border-left: 2px solid var(--border); }
+.cls-main { flex: 1; min-width: 0; }
+.cls-head { font-size: 14px; font-weight: 600; color: var(--text-1); line-height: 1.6; }
+.cls-item.is-red .cls-head { color: #dc2626; font-weight: 700; }
+.cls-badge { display: inline-block; font-size: 10px; font-weight: 700; color: var(--accent, #f59e0b); background: color-mix(in srgb, var(--accent, #f59e0b) 10%, transparent); padding: 1px 6px; border-radius: 4px; margin-right: 6px; vertical-align: 1.5px; white-space: nowrap; }
+.cls-text-body { font-size: 13px; color: var(--text-2); line-height: 1.7; margin-top: 4px; }
+.cls-text-body.lead { font-size: 13.5px; color: var(--text-1); margin-top: 0; }
+.cls-item.is-red .cls-text-body { color: var(--text-1); }
+.cls-text-body.clamped { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.cls-toggle { font-size: 11px; color: var(--text-3); cursor: pointer; margin-top: 3px; width: fit-content; user-select: none; }
+.cls-toggle:hover { color: var(--accent); }
 .cls-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
-.cls-chip { font-size: 11px; padding: 1px 7px; border-radius: 4px; white-space: nowrap; }
+.cls-chip { font-size: 11px; padding: 1px 7px; border-radius: 4px; white-space: nowrap; cursor: pointer; }
 .cls-chip.stock { color: #dc2626; background: #dc262615; }
+.cls-chip.stock:hover { background: #dc262630; text-decoration: underline; }
 .cls-chip.subj { color: var(--text-2); background: var(--bg-elevated); }
+.cls-chip.subj:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .cls-stats { display: flex; gap: 12px; margin-top: 6px; font-size: 11px; color: var(--text-3); }
+.cls-link { color: var(--text-3); text-decoration: none; margin-left: auto; }
+.cls-link:hover { color: var(--accent); }
 .cls-more { width: 100%; padding: 10px; border: none; border-top: 1px solid var(--border); background: transparent; color: var(--text-2); font-size: 12px; cursor: pointer; }
 .cls-more:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-1); }
 .cls-more:disabled { color: var(--text-3); cursor: default; }
 
-.new-badge { display: inline-block; font-size: 10px; font-weight: 800; line-height: 1; color: #fff; background: var(--accent, #f59e0b); padding: 2px 5px; border-radius: 4px; vertical-align: 1px; letter-spacing: 0.5px; }
+.new-badge { display: inline-block; font-size: 10px; font-weight: 800; line-height: 1; color: #fff; background: var(--accent, #f59e0b); padding: 2px 5px; border-radius: 4px; vertical-align: 1px; letter-spacing: 0.5px; margin-top: 3px; }
 .sdot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; margin-top: 6px; }
 .sdot.positive { background: var(--success); }
 .sdot.negative { background: var(--danger); }
@@ -321,5 +443,9 @@ onUnmounted(() => { if (clsTimer) clearInterval(clsTimer) })
   .page-title { width: 100%; }
   .cls-search { flex: 1; min-width: 0; order: 5; }
   .cls-timeline { max-height: calc(100vh - 240px); }
+  /* 放大触摸目标 */
+  .mtab { padding: 6px 12px; }
+  .btn-sm { padding: 6px 12px; }
+  .cls-toggle { padding: 4px 0; }
 }
 </style>

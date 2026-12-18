@@ -1,5 +1,6 @@
 <template>
-  <div class="app-shell">
+  <router-view v-if="route.path === '/' || route.path === '/auth'" />
+  <div v-else class="app-shell">
     <!-- ── Mobile sidebar overlay ────────────────────────────── -->
     <div class="sidebar-overlay" :class="{ active: sidebarOpen }" @click="sidebarOpen = false"></div>
 
@@ -51,13 +52,23 @@
               >
                 <span class="nav-icon" v-html="item.svg" aria-hidden="true"></span>
                 <span class="nav-text">{{ item.label }}</span>
-                <svg v-if="(catMap[item.cats] || []).length" class="nav-caret"
+                <svg v-if="(catMap[item.cats] || []).length || (item.staticChildren || []).length" class="nav-caret"
                   :class="{ open: expanded[item.cats] }"
                   width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="9 18 15 12 9 6"/>
                 </svg>
               </div>
               <div v-show="expanded[item.cats] && !sidebarCollapsed" class="nav-sub">
+                <!-- 静态子项（挂在公众号下；无作者分类，固定路由） -->
+                <router-link
+                  v-for="s in (item.staticChildren || [])" :key="s.to"
+                  :to="s.to"
+                  class="nav-subitem"
+                  :class="{ 'nav-active': route.path === s.to }"
+                  @click="sidebarOpen = false"
+                >
+                  <span class="nav-subtext">{{ s.label }}</span>
+                </router-link>
                 <router-link
                   v-for="c in (catMap[item.cats] || [])" :key="catValue(c)"
                   :to="{ path: item.path, query: { category: catValue(c) } }"
@@ -131,7 +142,7 @@
             <div v-if="showUserMenu" class="user-dropdown">
               <div class="user-dropdown-header">
                 <div class="user-dropdown-username">{{ authStore.user?.username }}</div>
-                <div class="user-dropdown-email">{{ authStore.user?.email }}</div>
+                <div class="user-dropdown-email">{{ authStore.user?.phone || authStore.user?.email }}</div>
               </div>
               <div class="user-dropdown-divider"></div>
               <a class="user-dropdown-item" :href="androidApkUrl" target="_blank" rel="noopener">
@@ -153,8 +164,15 @@
 
       <!-- Page content -->
       <main class="page-content">
-        <router-view />
+        <router-view v-slot="{ Component }">
+          <transition name="page-fade" mode="out-in">
+            <component :is="Component" />
+          </transition>
+        </router-view>
       </main>
+
+      <!-- 全局自定义弹窗（替代浏览器原生 confirm/alert） -->
+      <DialogHost />
 
       <!-- ── 产业链投研 · 后台任务完成提醒 ──────────────────── -->
       <transition name="ir-toast-fade">
@@ -198,6 +216,7 @@ import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { useAuthStore } from './stores/auth'
 import { research, dismissToast, requestOpen } from './stores/research'
+import DialogHost from './components/DialogHost.vue'
 
 // ── 在线心跳：已登录用户每 30 s 发一次，页面隐藏时暂停 ──────────────────────
 let _heartbeatTimer = null
@@ -254,11 +273,11 @@ async function loadNavCategories() {
       const { data } = await axios.get('/api/xingqiu/posts', { params: { page_size: 1 } })
       catMap.value = { ...catMap.value, xingqiu: data.categories || [] }
     } catch {}
-    // 公众号（粉传）
-    try {
-      const { data } = await axios.get('/api/fenchuan/posts', { params: { page_size: 1 } })
-      catMap.value = { ...catMap.value, fenchuan: data.categories || [] }
-    } catch {}
+    // 公众号（粉传）暂时下线 2026-11-25，恢复时解开
+    // try {
+    //   const { data } = await axios.get('/api/fenchuan/posts', { params: { page_size: 1 } })
+    //   catMap.value = { ...catMap.value, fenchuan: data.categories || [] }
+    // } catch {}
     // 当前就在某子页面时，默认展开它，让选中的分类可见
     if (route.path === '/blog') expanded.value.xingqiu = true
     if (route.path === '/fenchuan') expanded.value.fenchuan = true
@@ -325,6 +344,7 @@ onBeforeUnmount(() => {
 // SVG icon paths (Lucide-style, inline)
 const icons = {
   dashboard: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>`,
+  gauge: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14l3.5-3.5"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>`,
   chart: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`,
   search: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
   bot: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/></svg>`,
@@ -341,15 +361,20 @@ const icons = {
   coins: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M18.09 10.37A6 6 0 1 1 10.34 18"/><path d="M7 6h1v4"/><path d="m16.71 13.88.7.71-2.82 2.82"/></svg>`,
   user: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
   trending: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>`,
+  trendingDown: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 18 13.5 9.5 8.5 14.5 1 7"/><polyline points="17 18 23 18 23 12"/></svg>`,
   trendingUp: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/><circle cx="20" cy="6" r="1.6"/><circle cx="12" cy="20" r="1.6"/></svg>`,
   star: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>`,
   verify2: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c.5 2.5 2.5 4.5 5 5-2.5.5-4.5 2.5-5 5-.5-2.5-2.5-4.5-5-5 2.5-.5 4.5-2.5 5-5z"/><path d="M9 9l6 6"/><path d="M15 9l-6 6"/></svg>`,
   fileText: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg>`,
   wallet: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="3" x2="21" y1="10" y2="10"/></svg>`,
   activity: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>`,
+  crown: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/></svg>`,
   shield: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
   compare: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="9" width="6" height="12" rx="1"/><rect x="15" y="4" width="6" height="17" rx="1"/><line x1="6" y1="9" x2="6" y2="4"/><line x1="18" y1="4" x2="18" y2="2"/></svg>`,
   funnel: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>`,
+  globe: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`,
+  landmark: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="22" x2="21" y2="22"/><line x1="6" y1="18" x2="6" y2="11"/><line x1="10" y1="18" x2="10" y2="11"/><line x1="14" y1="18" x2="14" y2="11"/><line x1="18" y1="18" x2="18" y2="11"/><polygon points="12 2 20 7 4 7"/></svg>`,
+  plusCircle: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/></svg>`,
 }
 
 // ── Navigation — 7-pillar structure (based on industry research) ──────
@@ -357,7 +382,9 @@ const baseNavGroups = [
   {
     label: '总览',
     items: [
-      { path: '/', label: '首页', svg: icons.dashboard, exact: true },
+      { path: '/', label: 'A 股交易指挥台', svg: icons.dashboard, exact: true },
+      { path: '/a-share', label: 'A 股首页', svg: icons.dashboard, exact: true },
+      { path: '/market-overview', label: '大盘仪表盘', svg: icons.gauge },
       { path: '/morning', label: '每日晨报', svg: icons.sunrise },
       { path: '/review', label: '每日复盘', svg: icons.sunset },
       { path: '/chat', label: 'AI 对话', svg: icons.bot },
@@ -369,11 +396,20 @@ const baseNavGroups = [
       { path: '/watchlist', label: '自选股', svg: icons.star },
       { path: '/ai-picks', label: 'AI 推荐', svg: icons.sparkles },
       { path: '/quarterly', label: '季报分析', svg: icons.fileText },
+      { path: '/national-team', label: '国家队动向', svg: icons.landmark },
       { path: '/market-hub',     label: '市场总览', svg: icons.chart },
       { path: '/sector-crowding', label: '板块拥挤度', svg: icons.activity },
+      { path: '/sector-leaders', label: '板块龙头', svg: icons.crown },
+      { path: '/oversold', label: '超跌反弹', svg: icons.trendingDown },
+      { path: '/overheat', label: '超涨下跌', svg: icons.trendingUp },
+      { path: '/sentiment-monitor', label: '舆情监测', svg: icons.activity },
+      { path: '/lianban', label: '连板聚焦', svg: icons.trending },
       { path: '/price-surge',    label: '涨价逻辑', svg: icons.trending },
+      { path: '/ai-materials',   label: 'AI物料价格', svg: icons.zap },
       { path: '/trend',          label: '趋势预测', svg: icons.trendingUp },
+      { path: '/us-map',         label: '海外产业链映射', svg: icons.globe },
       { path: '/industry-research', label: '产业链分析', svg: icons.search },
+      { path: '/factor-research', label: '因子研究', svg: icons.sliders },
     ],
   },
   {
@@ -383,7 +419,9 @@ const baseNavGroups = [
       { path: '/reports', label: '研报', svg: icons.fileText },
       { path: '/daily-summary', label: '每日汇总', svg: icons.newspaper },
       { path: '/blog', label: '机构荐股', svg: icons.newspaper, expandable: true, cats: 'xingqiu' },
-      { path: '/fenchuan', label: '公众号', svg: icons.newspaper, expandable: true, cats: 'fenchuan' },
+      // 公众号（纷传）暂时下线 2026-11-25：后端 app_config fenchuan:enabled=0 + .env QF_NO_FENCHUAN_CRAWL=1
+      // 恢复：解开本行 + main.js 路由 + loadNavCategories 里 fenchuan 段
+      // { path: '/fenchuan', label: '公众号', svg: icons.newspaper, expandable: true, cats: 'fenchuan' },
       { path: '/feishu', label: '飞书群', svg: icons.newspaper },
     ],
   },
@@ -398,6 +436,7 @@ const baseNavGroups = [
   {
     label: '量化研究',
     items: [
+      { path: '/quant',     label: '量化决策', svg: icons.layers },
       { path: '/backtest',  label: '策略回测',  svg: icons.flask },
     ],
   },
@@ -427,6 +466,12 @@ const bottomNavItems = [
 ]
 
 const currentPage = computed(() => {
+  // 静态子项优先精确匹配（顶栏标题显示子项自己的名）
+  for (const i of allNavItems.value) {
+    for (const s of i.staticChildren || []) {
+      if (route.path === s.to) return { label: s.label }
+    }
+  }
   return allNavItems.value.find(i => {
     if (i.exact) return route.path === i.path
     return route.path === i.path || route.path.startsWith(i.path + '/')
@@ -516,7 +561,7 @@ onUnmounted(() => clearInterval(clockTimer))
 .sidebar {
   width: var(--sidebar-w);
   min-width: var(--sidebar-w);
-  background: var(--bg-surface);
+  background: linear-gradient(180deg, rgba(255,255,255,0.92), rgba(255,255,255,0.98) 90px, #fff);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -535,18 +580,18 @@ onUnmounted(() => clearInterval(clockTimer))
 }
 .brand-logo {
   width: 28px; height: 28px;
-  background: linear-gradient(135deg, rgba(225,29,42,0.2), rgba(225,29,42,0.08));
-  border: 1px solid rgba(225,29,42,0.3);
-  border-radius: var(--radius-md);
+  background: linear-gradient(140deg, #fde2e4, #fff 45%, rgba(225,29,42,0.10));
+  border: 1px solid rgba(225,29,42,0.28);
+  border-radius: 8px;
   display: flex; align-items: center; justify-content: center;
   flex-shrink: 0;
-  box-shadow: 0 0 8px rgba(225,29,42,0.2);
+  box-shadow: 0 1px 4px rgba(225,29,42,0.22), inset 0 1px 0 rgba(255,255,255,0.8);
 }
 .brand-name {
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 800;
   color: var(--text-1);
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
   flex: 1;
   white-space: nowrap;
   overflow: hidden;
@@ -613,25 +658,39 @@ onUnmounted(() => clearInterval(clockTimer))
 
 .nav-group { margin-bottom: 4px; }
 .nav-group-label {
+  display: flex; align-items: center; gap: 8px;
   font-size: 9px; font-weight: 700; color: var(--text-3);
-  text-transform: uppercase; letter-spacing: 0.10em;
-  padding: 8px 8px 3px; white-space: nowrap;
+  text-transform: uppercase; letter-spacing: 0.12em;
+  padding: 10px 10px 4px; white-space: nowrap;
+}
+/* 研报式小节眉线:标签后拖一条渐隐发丝线 */
+.nav-group-label::after {
+  content: ''; flex: 1; min-width: 12px; height: 1px;
+  background: linear-gradient(90deg, var(--border), transparent);
 }
 
 .nav-item {
-  display: flex; align-items: center; gap: 8px;
-  padding: 8px 8px; border-radius: var(--radius-md);
+  position: relative;
+  display: flex; align-items: center; gap: 9px;
+  padding: 8px 10px; border-radius: var(--radius-md);
   color: var(--text-2); text-decoration: none;
-  font-size: 12px; font-weight: 500;
+  font-size: 12.5px; font-weight: 500;
   transition: background var(--trans-fast), color var(--trans-fast);
   cursor: pointer;
   min-height: 36px;
 }
 .nav-item:hover { background: var(--bg-hover); color: var(--text-1); }
+/* 选中态:品牌蓝淡底 + 左侧 2px 指示条(贴圆角内侧) */
 .nav-active {
   background: var(--accent-dim) !important;
   color: var(--accent) !important;
   font-weight: 600;
+}
+.nav-active::before {
+  content: '';
+  position: absolute; left: 0; top: 7px; bottom: 7px; width: 2.5px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 .nav-icon { display: flex; align-items: center; flex-shrink: 0; }
 .nav-text { white-space: nowrap; overflow: hidden; }
@@ -675,11 +734,13 @@ onUnmounted(() => clearInterval(clockTimer))
   overflow: hidden;
 }
 
-/* Topbar */
+/* Topbar — 暖白玻璃,滚动内容从底下透出 */
 .topbar {
   height: var(--topbar-h);
   min-height: var(--topbar-h);
-  background: var(--bg-surface);
+  background: rgba(255,255,255,0.86);
+  backdrop-filter: blur(14px) saturate(1.4);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -688,7 +749,7 @@ onUnmounted(() => clearInterval(clockTimer))
   flex-shrink: 0;
 }
 .topbar-left { display: flex; align-items: center; gap: 12px; }
-.page-title  { font-size: 12px; font-weight: 700; color: var(--text-1); letter-spacing: 0.04em; text-transform: uppercase; }
+.page-title  { font-size: 12.5px; font-weight: 800; color: var(--text-1); letter-spacing: 0.05em; }
 
 /* Hamburger — hidden on desktop */
 .hamburger {
@@ -816,6 +877,12 @@ onUnmounted(() => clearInterval(clockTimer))
   overflow-y: auto;
   overflow-x: hidden;
 }
+
+/* 路由切换微动效:轻浮入,快到不被察觉、慢到能感到「换了一页」 */
+.page-fade-enter-active { transition: opacity 0.16s ease, transform 0.16s ease; }
+.page-fade-leave-active { transition: opacity 0.1s ease; }
+.page-fade-enter-from { opacity: 0; transform: translateY(5px); }
+.page-fade-leave-to { opacity: 0; }
 
 /* ── Bottom nav (hidden on desktop) ─────────────────────── */
 .bottom-nav {

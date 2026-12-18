@@ -6,7 +6,7 @@
 - 提供网页 / 与接口 /api/posts 供前端展示
 - 需要登录态: 把浏览器里 pc.fenchuan8.com 的 fc-token Cookie 值粘进 token.txt
 
-用法:
+用法（先设置 FC_SIGN_SECRET 环境变量）:
     python server.py
 然后浏览器打开 http://127.0.0.1:8770
 """
@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # ---------------------------------------------------------------- 配置
 HERE = os.path.dirname(os.path.abspath(__file__))
 API_BASE = "https://api.leadshiptech.com/"
-SIGN_SECRET = "AS28@~#*shFG486shfksdfSDF@#%dsdf"  # 来自前端 app.js 的签名盐
+SIGN_SECRET = os.environ.get("FC_SIGN_SECRET", "")
 QZ_ID = os.environ.get("FC_QZ_ID", "105371")       # 圈子/博主 id (URL 里的 forum=)
 PORT = int(os.environ.get("FC_PORT", "8770"))
 INTERVAL = int(os.environ.get("FC_INTERVAL", "600"))  # 抓取间隔, 秒 (默认 10 分钟)
@@ -103,6 +103,8 @@ def read_token():
 
 # ---------------------------------------------------------------- 签名请求
 def api_post(path, params, token):
+    if not SIGN_SECRET:
+        raise RuntimeError("请配置环境变量 FC_SIGN_SECRET 后再使用纷传抓取")
     ts = int(time.time())
     data = dict(params)
     data["_"] = ts

@@ -11,6 +11,8 @@
 ============
 im:message:readonly   读取消息
 im:chat:readonly      读取群列表
+im:message:send_as_bot 机器人发送消息（发送原语 send_message）
+im:resource           上传图片/文件（发送原语 upload_image）
 """
 
 from __future__ import annotations
@@ -28,12 +30,15 @@ from loguru import logger
 _BASE = "https://open.feishu.cn/open-apis"
 _TIMEOUT = 15
 
-# app_access_token 内存缓存（有效期 2h，提前 5min 刷新）
-_aat: dict = {"token": "", "expire_at": 0.0}
+# app_access_token 内存缓存（按 app_id 分桶，有效期 2h，提前 5min 刷新）
+# 必须按 app_id 分桶：多个飞书自建应用（不同 app_id）共用一个全局缓存时，后一个
+# 应用会拿到前一个应用的 aat 去续自己的 refresh_token，飞书报 code 20024（app id
+# 不一致）拒绝续期 -> 应用互相踩掉线（"一个上一个掉"循环）。
+_aat_cache: dict[str, dict] = {}
 _aat_lock = threading.Lock()
 
-# tenant_access_token 内存缓存（应用身份，自动授权用，有效期 2h，提前 5min 刷新）
-_tat: dict = {"token": "", "expire_at": 0.0}
+# tenant_access_token 内存缓存（应用身份，自动授权用，按 app_id 分桶，有效期 2h，提前 5min 刷新）
+_tat_cache: dict[str, dict] = {}
 _tat_lock = threading.Lock()
 
 
@@ -50,8 +55,9 @@ class FeishuAuthError(FeishuError):
 def get_app_access_token(app_id: str, app_secret: str) -> str:
     now = time.time()
     with _aat_lock:
-        if _aat["token"] and _aat["expire_at"] > now + 300:
-            return _aat["token"]
+        c = _aat_cache.get(app_id)
+        if c and c["expire_at"] > now + 300:
+            return c["token"]
     try:
         r = requests.post(
             f"{_BASE}/auth/v3/app_access_token/internal",
@@ -66,23 +72,25 @@ def get_app_access_token(app_id: str, app_secret: str) -> str:
     token = d["app_access_token"]
     expire = int(d.get("expire", 7200))
     with _aat_lock:
-        _aat["token"] = token
-        _aat["expire_at"] = now + expire
+        _aat_cache[app_id] = {"token": token, "expire_at": now + expire}
     return token
 
 
 # ── tenant_access_token（应用身份，自动授权，无需用户 OAuth）────────────────
 
-def get_tenant_access_token(app_id: str, app_secret: str) -> str:
+def get_tenant_access_token(app_id: str, app_secret: str, force: bool = False) -> str:
     """换取 tenant_access_token（应用身份），用于直接读取机器人所在群的消息。
 
     与用户授权不同，这条通路完全不需要用户点确认；前提是应用（机器人）已被拉进
-    目标群，且具备 im:message / im:chat 读权限。
+    目标群，且具备 im:message / im:chat 读权限。force=True 时无视内存缓存强制重换
+    （token 被作废后自愈用，避开 2h 缓存窗口）。
     """
     now = time.time()
-    with _tat_lock:
-        if _tat["token"] and _tat["expire_at"] > now + 300:
-            return _tat["token"]
+    if not force:
+        with _tat_lock:
+            c = _tat_cache.get(app_id)
+            if c and c["expire_at"] > now + 300:
+                return c["token"]
     try:
         r = requests.post(
             f"{_BASE}/auth/v3/tenant_access_token/internal",
@@ -97,19 +105,18 @@ def get_tenant_access_token(app_id: str, app_secret: str) -> str:
     token = d["tenant_access_token"]
     expire = int(d.get("expire", 7200))
     with _tat_lock:
-        _tat["token"] = token
-        _tat["expire_at"] = now + expire
+        _tat_cache[app_id] = {"token": token, "expire_at": now + expire}
     return token
 
 
 # ── OAuth ─────────────────────────────────────────────────────────────────
 
-def build_auth_url(app_id: str, redirect_uri: str) -> str:
+def build_auth_url(app_id: str, redirect_uri: str, state: str = "feishu_oauth") -> str:
     params = {
         "app_id": app_id,
         "redirect_uri": redirect_uri,
         "scope": "im:message:readonly im:chat:readonly",
-        "state": "feishu_oauth",
+        "state": state,
     }
     return f"{_BASE}/authen/v1/authorize?" + urllib.parse.urlencode(params)
 
@@ -217,30 +224,161 @@ def list_chats(uat: str, page_size: int = 100) -> list[dict]:
 def fetch_messages(uat: str, chat_id: str,
                    start_time: Optional[int] = None,
                    end_time: Optional[int] = None,
-                   page_size: int = 50) -> list[dict]:
-    """拉取某群一页消息（按时间范围，时间戳单位：秒）。"""
-    params: dict = {
+                   page_size: int = 50,
+                   max_pages: int = 20) -> list[dict]:
+    """拉取某群消息（按时间范围，时间戳单位：秒），自动翻页到无更多或达 max_pages。
+
+    早期版本只拉一页，活跃群两轮抓取间消息超 page_size 会被永久漏掉；现翻页兜底，
+    上限 max_pages（默认 20 = 1000 条）防失控。鉴权失败抛 FeishuAuthError；其余错误
+    返回已累积的消息（best-effort，不因中途某页失败丢弃已拉的）。
+    """
+    base: dict = {
         "container_id_type": "chat",
         "container_id": chat_id,
         "page_size": page_size,
         "sort_type": "ByCreateTimeDesc",
     }
     if start_time:
-        params["start_time"] = str(start_time)
+        base["start_time"] = str(start_time)
     if end_time:
-        params["end_time"] = str(end_time)
+        base["end_time"] = str(end_time)
+
+    items: list[dict] = []
+    page_token: Optional[str] = None
+    for _ in range(max(1, max_pages)):
+        params = dict(base)
+        if page_token:
+            params["page_token"] = page_token
+        try:
+            r = requests.get(f"{_BASE}/im/v1/messages", headers=_uat_headers(uat),
+                             params=params, timeout=_TIMEOUT)
+            d = r.json()
+        except Exception as exc:
+            if items:
+                logger.debug(f"fetch_messages({chat_id}) 中途失败，返回已拉 {len(items)} 条: {exc}")
+                return items
+            raise FeishuError(f"fetch_messages({chat_id}) 失败: {exc}") from exc
+        if d.get("code") != 0:
+            if _is_auth_error(d.get("code", 0)):
+                raise FeishuAuthError(f"fetch_messages 鉴权失败: {d}")
+            logger.debug(f"fetch_messages({chat_id}) code={d.get('code')}: {d}")
+            return items
+        data = d.get("data") or {}
+        items.extend(data.get("items") or [])
+        if not data.get("has_more"):
+            break
+        page_token = data.get("page_token")
+        if not page_token:
+            break
+    return items
+
+
+# ── 媒体下载（图片/视频二进制，供 OCR 抽文字）──────────────────────────────
+
+def _check_binary(resp: requests.Response, ctx: str) -> bytes:
+    """飞书媒体接口成功返回二进制、失败返回 JSON。统一判错后返回 bytes。"""
+    if resp.status_code != 200 or not resp.content:
+        raise FeishuError(f"{ctx} 状态={resp.status_code} 无内容")
+    ctype = (resp.headers.get("content-type") or "").lower()
+    if "json" in ctype:
+        try:
+            d = resp.json()
+        except Exception:
+            d = {}
+        if d.get("code") not in (0, None):
+            if _is_auth_error(d.get("code", 0)):
+                raise FeishuAuthError(f"{ctx} 鉴权失败: {d}")
+            raise FeishuError(f"{ctx} 错误: {d}")
+    return resp.content
+
+
+def download_image(uat: str, image_key: str) -> bytes:
+    """下载飞书图片二进制（GET /im/v1/images/{image_key}，image_type=message）。"""
+    ctx = f"download_image({image_key})"
     try:
-        r = requests.get(f"{_BASE}/im/v1/messages", headers=_uat_headers(uat),
-                         params=params, timeout=_TIMEOUT)
+        r = requests.get(f"{_BASE}/im/v1/images/{image_key}",
+                         headers=_uat_headers(uat),
+                         params={"image_type": "message"},
+                         timeout=30)
+    except Exception as exc:
+        raise FeishuError(f"{ctx} 失败: {exc}") from exc
+    return _check_binary(r, ctx)
+
+
+def download_message_resource(uat: str, message_id: str,
+                              file_key: str, type: str = "video") -> bytes:
+    """下载消息内文件资源二进制（GET /im/v1/messages/{message_id}/resources/{file_key}）。
+
+    type: image / video / file 等。视频用 type=video。
+    """
+    ctx = f"download_resource({message_id},{file_key})"
+    try:
+        r = requests.get(f"{_BASE}/im/v1/messages/{message_id}/resources/{file_key}",
+                         headers=_uat_headers(uat),
+                         params={"type": type},
+                         timeout=60)
+    except Exception as exc:
+        raise FeishuError(f"{ctx} 失败: {exc}") from exc
+    return _check_binary(r, ctx)
+
+
+# ── 发送（机器人身份，tenant_access_token）─────────────────────────────────
+# 与读取通路完全独立：任何应用（含用户 OAuth 模式的）都能用 app_id/secret 换
+# tenant token 做机器人发送——一个应用可同时承担「用户 OAuth 读」+「机器人发」。
+# 前提：飞书后台已开 im:message:send_as_bot + im:resource 并发布版本，且机器人
+# 已被拉进目标群（否则 230002）。
+
+def upload_image(token: str, image_bytes: bytes,
+                 filename: str = "image.jpg", mime: str = "image/jpeg") -> str:
+    """上传图片得 image_key（POST /im/v1/images，multipart，image_type=message）。
+
+    限制：≤10MB、分辨率 ≤12000×12000。返回 image_key（用于 post 富文本 img 元素）。
+    """
+    ctx = f"upload_image({filename}, {len(image_bytes)}B)"
+    try:
+        r = requests.post(f"{_BASE}/im/v1/images",
+                          headers={"Authorization": f"Bearer {token}"},
+                          data={"image_type": "message"},
+                          files={"image": (filename, image_bytes, mime)},
+                          timeout=30)
         d = r.json()
     except Exception as exc:
-        raise FeishuError(f"fetch_messages({chat_id}) 失败: {exc}") from exc
+        raise FeishuError(f"{ctx} 失败: {exc}") from exc
     if d.get("code") != 0:
         if _is_auth_error(d.get("code", 0)):
-            raise FeishuAuthError(f"fetch_messages 鉴权失败: {d}")
-        logger.debug(f"fetch_messages({chat_id}) code={d.get('code')}: {d}")
-        return []
-    return (d.get("data") or {}).get("items") or []
+            raise FeishuAuthError(f"{ctx} 鉴权失败: {d}")
+        raise FeishuError(f"{ctx} 错误: {d}")
+    key = (d.get("data") or {}).get("image_key", "")
+    if not key:
+        raise FeishuError(f"{ctx} 无 image_key: {d}")
+    return key
+
+
+def send_message(token: str, receive_id: str, msg_type: str, content: dict,
+                 receive_id_type: str = "chat_id") -> dict:
+    """发消息到群/单聊（POST /im/v1/messages）。返回 data（含 message_id）。
+
+    receive_id_type: chat_id(默认,发群)/open_id(单聊私发,如看门狗私发刘华杰)。
+    content 传 dict（如 post 富文本结构），内部序列化为 JSON 字符串——飞书要求
+    content 字段是**字符串化的 JSON**，由这里统一处理转义。msg_type: text / post。
+    机器人必须在群里（230002），且应用已开 im:message:send_as_bot。
+    """
+    ctx = f"send_message({receive_id}, {msg_type})"
+    try:
+        r = requests.post(f"{_BASE}/im/v1/messages",
+                          headers=_uat_headers(token),
+                          params={"receive_id_type": receive_id_type},
+                          json={"receive_id": receive_id, "msg_type": msg_type,
+                                "content": json.dumps(content, ensure_ascii=False)},
+                          timeout=15)
+        d = r.json()
+    except Exception as exc:
+        raise FeishuError(f"{ctx} 失败: {exc}") from exc
+    if d.get("code") != 0:
+        if _is_auth_error(d.get("code", 0)):
+            raise FeishuAuthError(f"{ctx} 鉴权失败: {d}")
+        raise FeishuError(f"{ctx} 错误: {d}")
+    return d.get("data") or {}
 
 
 # ── 消息解析 ──────────────────────────────────────────────────────────────
@@ -359,3 +497,55 @@ def _extract_system(data: dict) -> str:
         frm = _names("from_user")
         return f"{to} 加入了群聊" + (f"（由 {frm} 邀请）" if frm else "")
     return out.strip() or "[系统消息]"
+
+
+_VIDEO_EXT = (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v")
+
+
+def extract_media_keys(msg_type: str, content_raw: str) -> dict:
+    """从消息 content_raw 解析媒体 key，供下载/OCR 用。
+
+    返回 ``{"images": [image_key, ...], "video": {"file_key": ...} | None,
+    "video_urls": [url, ...]}``。
+    - image 消息：``{"image_key": "..."}`` -> images
+    - video 消息：``{"file_key": "..."}`` -> video（下载还需 message_id，调用处带）
+    - post / interactive：遍历元素取 image_key（img/image tag）；对 ``a`` tag，
+      若 href 指向视频文件（.mp4/.mov/...）则计入 video_urls（公网直链，OCR 时
+      直接下载抽帧，无需飞书 token——第三方同步群的视频常以这种卡片存在）
+    其余类型或解析失败返回空（images=[], video=None, video_urls=[]）。
+    """
+    out: dict = {"images": [], "video": None, "video_urls": []}
+    if not content_raw:
+        return out
+    try:
+        data = json.loads(content_raw)
+    except Exception:
+        return out
+
+    if msg_type == "image":
+        k = data.get("image_key")
+        if k:
+            out["images"].append(k)
+        return out
+    if msg_type == "video":
+        fk = data.get("file_key")
+        if fk:
+            out["video"] = {"file_key": fk}
+        return out
+    if msg_type in ("post", "interactive"):
+        node = data.get("zh_cn") or data.get("en_us") or data
+        rows = node.get("content") or node.get("elements") or []
+        for row in (rows or []):
+            for elem in (row or []):
+                if not isinstance(elem, dict):
+                    continue
+                tag = (elem.get("tag") or "").lower()
+                if tag in ("img", "image"):
+                    k = elem.get("image_key") or elem.get("media_id") or ""
+                    if k:
+                        out["images"].append(k)
+                elif tag == "a":
+                    href = elem.get("href") or ""
+                    if href and href.split("?", 1)[0].lower().endswith(_VIDEO_EXT):
+                        out["video_urls"].append(href)
+    return out

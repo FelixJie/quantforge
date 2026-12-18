@@ -74,6 +74,28 @@ _KNOWN_HOTMONEY = {
     "陈小群": "陈小群",
     "孙哥": "孙哥",
     "量化": "量化席位",
+    # —— 补充知名游资 / 地方系席位（提升覆盖度，避免席位名变形漏标）——
+    "宁波翠柏路": "宁波翠柏路",
+    "杭州延安路": "杭州延安路",
+    "杭州体育场路": "财通杭州体育场路",
+    "厦门厦禾路": "厦门厦禾路(山东帮)",
+    "厦门湖滨南路": "厦门湖滨南路",
+    "招商证券蛇口": "招商蛇口(深圳帮)",
+    "华泰证券厦门": "华泰厦门",
+    "华福证券厦门": "华福厦门",
+    "东方证券厦门": "东方厦门",
+    "兴业证券泉州": "兴业泉州(闽系)",
+    "光大证券宁波槐树路": "光大宁波槐树路",
+    "中信证券浙江分公司": "中信浙江分公司",
+    "中泰证券浙江": "中泰浙江",
+    "财通证券杭州": "财通杭州",
+    "银河证券杭州凤起路": "银河杭州凤起路",
+    "中信建投杭州庆春路": "中信建投杭州庆春路",
+    "国信证券深圳红岭中路": "国信深圳红岭",
+    "华泰证券南京中华路": "华泰南京中华路",
+    "拉萨天圆路": "东财拉萨",
+    "拉萨民族南路": "东财拉萨",
+    "拉萨东郊": "东财拉萨",
 }
 
 
@@ -102,14 +124,22 @@ def _yi(v) -> Optional[float]:
     return round(v / 1e8, 2) if isinstance(v, (int, float)) else None
 
 
-def _fetch_lhb(limit: int = 60) -> dict:
-    """东财龙虎榜每日明细：取最近有数据的交易日，按净买入额降序。"""
+def _fetch_lhb(limit: int = 100) -> dict:
+    """东财龙虎榜每日明细：取最近有数据的交易日，按净买入额降序。当日 1h 缓存。"""
+    ck = f"review:lhb:{date.today().isoformat()}"
+    try:
+        from quantforge.data.storage import db_cache
+        cached = db_cache.get(ck, ttl_seconds=3600)
+        if isinstance(cached, dict):
+            return cached
+    except Exception:  # noqa: BLE001
+        pass
     rows: list[dict] = []
     used_date = ""
     try:
         for back in range(0, 7):
             d = (date.today() - _dt.timedelta(days=back)).isoformat()
-            rows = _em_query("RPT_DAILYBILLBOARD_DETAILS", "BILLBOARD_NET_AMT", 120, d)
+            rows = _em_query("RPT_DAILYBILLBOARD_DETAILS", "BILLBOARD_NET_AMT", 200, d)
             if rows:
                 used_date = d
                 break
@@ -140,23 +170,38 @@ def _fetch_lhb(limit: int = 60) -> dict:
     # 机构净买排行：上榜原因含「机构」且净额为正，按净额降序。
     inst_rank = sorted(
         [it for it in items if it.get("is_inst") and isinstance(it.get("net"), (int, float)) and it["net"] > 0],
-        key=lambda x: x["net"], reverse=True)[:8]
-    return {"ok": True, "date": used_date, "items": items[:limit],
-            "inst_count": inst_count, "total": len(rows), "inst_rank": inst_rank}
+        key=lambda x: x["net"], reverse=True)[:15]
+    result = {"ok": True, "date": used_date, "items": items[:limit],
+              "inst_count": inst_count, "total": len(rows), "inst_rank": inst_rank}
+    try:
+        from quantforge.data.storage import db_cache
+        db_cache.set(ck, result, ttl_seconds=3600, category="review_lhb")
+    except Exception:  # noqa: BLE001
+        pass
+    return result
 
 
-def _fetch_active_depts(limit: int = 20) -> dict:
+def _fetch_active_depts(limit: int = 50) -> dict:
     """东财每日活跃营业部：最近有数据的交易日，按净额降序，标注知名游资席位。
 
     返回 `depts`（按净额降序的活跃营业部）与 `hotmoney`（仅命中知名游资别名的席位，
     供「知名游资今日动向」单列高亮）。为多捞游资席位，扫描比 limit 更深一截再筛。
+    当日 1h 缓存。
     """
+    ck = f"review:depts:{date.today().isoformat()}"
+    try:
+        from quantforge.data.storage import db_cache
+        cached = db_cache.get(ck, ttl_seconds=3600)
+        if isinstance(cached, dict):
+            return cached
+    except Exception:  # noqa: BLE001
+        pass
     rows: list[dict] = []
     used_date = ""
     try:
         for back in range(0, 7):
             d = (date.today() - _dt.timedelta(days=back)).isoformat() + " 00:00:00"
-            rows = _em_query("RPT_OPERATEDEPT_ACTIVE", "TOTAL_NETAMT", 120, d, date_field="ONLIST_DATE")
+            rows = _em_query("RPT_OPERATEDEPT_ACTIVE", "TOTAL_NETAMT", 200, d, date_field="ONLIST_DATE")
             if rows:
                 used_date = d[:10]
                 break
@@ -176,21 +221,27 @@ def _fetch_active_depts(limit: int = 20) -> dict:
             "net": _yi(it.get("TOTAL_NETAMT")),
             "buy_appear": it.get("BUYER_APPEAR_NUM"),
             "sell_appear": it.get("SELLER_APPEAR_NUM"),
-            "stocks": stocks[:6],
+            "stocks": stocks[:10],
             "hotmoney": _tag_hotmoney(name),
         })
     # 知名游资单列（净额绝对值降序，买卖两端都算「动向」），从全量里筛而非只看前列。
     hotmoney = sorted(
         [d for d in all_depts if d["hotmoney"]],
         key=lambda x: abs(x["net"]) if isinstance(x["net"], (int, float)) else 0,
-        reverse=True)[:15]
-    return {"ok": True, "date": used_date, "depts": all_depts[:limit], "hotmoney": hotmoney}
+        reverse=True)[:30]
+    result = {"ok": True, "date": used_date, "depts": all_depts[:limit], "hotmoney": hotmoney}
+    try:
+        from quantforge.data.storage import db_cache
+        db_cache.set(ck, result, ttl_seconds=3600, category="review_lhb")
+    except Exception:  # noqa: BLE001
+        pass
+    return result
 
 
 async def _section_lhb() -> dict[str, Any]:
     lhb, depts = await asyncio.gather(
-        asyncio.to_thread(_fetch_lhb, 60),
-        morning._safe(asyncio.to_thread(_fetch_active_depts, 20), "active_depts", {"ok": False}, timeout=14),
+        asyncio.to_thread(_fetch_lhb, 100),
+        morning._safe(asyncio.to_thread(_fetch_active_depts, 50), "active_depts", {"ok": False}, timeout=20),
     )
     if isinstance(lhb, dict) and isinstance(depts, dict) and depts.get("ok"):
         lhb["active_depts"] = depts.get("depts") or []
@@ -580,6 +631,7 @@ def _collect_today_reports(limit: int = 80) -> tuple[list[dict], list[dict]]:
                 "name": stock_meta_cache.get_name(code) or "",
                 "title": r.get("title") or "",
                 "org": r.get("org") or "",
+                "date": (r.get("publish_date") or "")[5:],
             })
             if len(stock_items) >= limit:
                 break
@@ -595,6 +647,7 @@ def _collect_today_reports(limit: int = 80) -> tuple[list[dict], list[dict]]:
                 "industry": r.get("industry_name") or "",
                 "title": r.get("title") or "",
                 "org": r.get("org") or "",
+                "date": (r.get("publish_date") or "")[5:],
             })
             if len(ind_items) >= 40:
                 break
@@ -603,19 +656,80 @@ def _collect_today_reports(limit: int = 80) -> tuple[list[dict], list[dict]]:
     return stock_items, ind_items
 
 
-def _collect_flash_titles(limit: int = 40) -> list[str]:
-    """今日财经快讯标题（含简短正文），事件/订单/涨价类硬催化的来源之一。"""
-    out: list[str] = []
+def _collect_flash_titles(limit: int = 40) -> list[dict]:
+    """今日财经快讯（标题+简短正文+时间），事件/订单/涨价类硬催化的来源之一。"""
+    out: list[dict] = []
     try:
         from quantforge.api.routes import news
         for it in news._fetch_flash(limit):
             t = (it.get("title") or "").strip()
             c = (it.get("content") or "").strip()
             txt = (t + " " + c).strip()[:120] if c else t
-            if txt:
-                out.append(txt)
+            if not txt:
+                continue
+            d = (it.get("date") or "")
+            ti = (it.get("time") or "")
+            tm = (d[5:] + (" " + ti[:5] if ti else "")).strip() if d else ""
+            out.append({"title": txt, "time": tm})
     except Exception as exc:  # noqa: BLE001
         logger.debug("clues flash collect failed: %s", exc)
+    return out
+
+
+def _collect_jiuyan_clues(limit: int = 30) -> list[dict]:
+    """韭研公社今日社区文章（标题+副标题+日期），事件型线索的社区渠道之一。免登录抓取。"""
+    out: list[dict] = []
+    try:
+        from quantforge.data.feed import jiuyan
+        today = date.today().isoformat()
+        rows = jiuyan.fetch_community(pages=4, page_size=20)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("clues jiuyan collect failed: %s", exc)
+        return out
+    for r in rows:
+        d = (r.get("date") or "")[:10]
+        if d and d != today:
+            continue  # 只要今日
+        title = (r.get("title") or "").strip()
+        sub = (r.get("subtitle") or "").strip()
+        if not title and not sub:
+            continue
+        out.append({
+            "platform": "韭研公社",
+            "time": d[5:],
+            "title": title or sub[:40],
+            "snippet": sub[:120],
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _collect_feishu_clues(limit: int = 30) -> list[dict]:
+    """飞书群近窗消息（已授权群的汇总范围），事件型线索的群聊渠道之一。无授权群返回空。"""
+    out: list[dict] = []
+    try:
+        from quantforge.api.routes import feishu as _fs
+        per_group, _ws, _we, _day, _total = _fs._collect_window_messages()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("clues feishu collect failed: %s", exc)
+        return out
+    for grp in per_group:
+        gname = (grp.get("name") or "飞书群").strip()
+        for m in (grp.get("messages") or []):
+            if m.get("msg_type") == "system":
+                continue
+            text = (m.get("content_text") or "").strip()
+            if not text or len(text) < 8:
+                continue
+            out.append({
+                "platform": "飞书群",
+                "time": (m.get("created_at") or "")[5:16].replace("T", " "),
+                "title": f"[{gname}] " + text[:40],
+                "snippet": text[:120],
+            })
+            if len(out) >= limit:
+                return out
     return out
 
 
@@ -638,29 +752,40 @@ def _resolve_codes(names: list[str]) -> list[dict]:
 
 
 async def _ai_extract_clues(stock_reports: list[dict], ind_reports: list[dict],
-                            research: list[dict], news: list[str]) -> list[dict]:
-    """把今日新增素材抽取成结构化线索条目。best-effort，失败抛出由调用方静默。"""
+                            research: list[dict], flash: list[dict],
+                            community: list[dict]) -> list[dict]:
+    """把今日新增素材抽取成结构化线索条目。best-effort，失败抛出由调用方静默。
+
+    素材源：个股研报 / 行业研报 / 调研纪要 / 财经快讯 / 社区群聊(韭研公社+飞书群)。
+    每条线索要求带 ``source``(来源平台) 与 ``time``(发生时间)。
+    """
     from quantforge.api.ai_client import chat
     from quantforge.api.research_helpers import _loads_lenient
 
     parts: list[str] = []
     if stock_reports:
-        blk = [f"·{r['name']}({r['code']})｜{r['title']}（{r.get('org') or ''}）"
+        blk = [f"·[{r.get('date') or ''}] {r['name']}({r['code']})｜{r['title']}（{r.get('org') or ''}）"
                for r in stock_reports if r.get("title")]
         if blk:
             parts.append("【今日个股研报标题】\n" + "\n".join(blk[:60]))
     if ind_reports:
-        blk = [f"·[{r.get('industry') or ''}] {r['title']}（{r.get('org') or ''}）"
+        blk = [f"·[{r.get('date') or ''}] [{r.get('industry') or ''}] {r['title']}（{r.get('org') or ''}）"
                for r in ind_reports if r.get("title")]
         if blk:
             parts.append("【今日行业研报标题】\n" + "\n".join(blk[:30]))
     if research:
-        blk = [f"·{it.get('title') or ''} {it.get('text') or ''}".strip()
+        blk = [f"·[{it.get('time') or ''}] {it.get('title') or ''} {it.get('text') or ''}".strip()
                for it in research[:20] if (it.get('title') or it.get('text'))]
         if blk:
             parts.append("【今日收盘后机构调研纪要】\n" + "\n".join(blk))
-    if news:
-        parts.append("【今日财经快讯】\n" + "\n".join(f"·{n}" for n in news[:40]))
+    if flash:
+        parts.append("【今日财经快讯】\n" + "\n".join(
+            f"·[{n.get('time') or ''}] {n.get('title') or ''}" for n in flash[:40]))
+    if community:
+        blk = [f"·[{c.get('platform') or ''}|{c.get('time') or ''}] {c.get('title') or ''} {c.get('snippet') or ''}".strip()
+               for c in community[:40] if (c.get('title') or c.get('snippet'))]
+        if blk:
+            parts.append("【今日社区/群聊线索（韭研公社/飞书群）】\n" + "\n".join(blk))
     if not parts:
         return []
     material = "\n\n".join(parts)[:11000]
@@ -668,13 +793,15 @@ async def _ai_extract_clues(stock_reports: list[dict], ind_reports: list[dict],
     system = (
         "你是A股事件驱动分析师，专挑'新增'的硬催化：新签订单/中标、产品涨价/供需缺口、"
         "新品量产/技术突破/客户导入、政策招标补贴。你只认有明确受益上市公司的实质性事件，"
-        "对宽泛观点、复盘感想、历史回顾一律忽略。"
+        "对宽泛观点、复盘感想、历史回顾、群聊闲聊一律忽略。"
     )
     user = (
-        "以下是今日新增的研报标题、机构调研纪要与财经快讯：\n\n" + material +
+        "以下是今日新增的多源素材（研报标题/机构调研纪要/财经快讯/社区群聊，每条[]内为发生时间）：\n\n"
+        + material +
         "\n\n请从中抽取**今日新增**的事件型线索，输出一个 JSON 数组，每个元素形如：\n"
         '{"type":"订单中标","event":"一句话事件（含主体）","logic":"为何利好（尽量带具体数字：'
-        '订单金额/涨价幅度/缺口比例）","stocks":["受益股简称1","受益股简称2"],"source":"研报|纪要|快讯"}\n'
+        '订单金额/涨价幅度/缺口比例）","stocks":["受益股简称1","受益股简称2"],'
+        '"source":"研报|纪要|快讯|韭研公社|飞书群","time":"MM-DD 或 MM-DD HH:MM"}\n'
         "要求：\n"
         "1. type 只能取以下之一，按口径归类（拿不准时优先归入更具体的非'其他'桶）：\n"
         "   · 订单中标 = 新签订单/中标/框架协议/大单；\n"
@@ -684,11 +811,12 @@ async def _ai_extract_clues(stock_reports: list[dict], ind_reports: list[dict],
         "   · 其他 = 实在无法归入上述四类的实质催化；\n"
         "2. stocks 只填A股**股票简称**（如\"贵州茅台\"），**绝不要编股票代码**；没有明确受益个股的线索直接丢弃；\n"
         "3. event/logic 要具体，logic 优先给出金额/涨价幅度/供需缺口等量化信息；\n"
-        "4. 只保留今日新增的实质催化，最多 12 条，重要的排前面；\n"
-        "5. 只输出 JSON 数组本身，不要任何额外文字、不要 markdown 代码块标记。"
+        "4. source 必须标注该线索来自哪个平台，取值仅限：研报 / 纪要 / 快讯 / 韭研公社 / 飞书群；\n"
+        "5. time 取该线索素材[]内的发生时间，格式 MM-DD 或 MM-DD HH:MM；素材无时间则留空字符串；\n"
+        "6. 只保留今日新增的实质催化，最多 12 条，重要的排前面；\n"
+        "7. 只输出 JSON 数组本身，不要任何额外文字、不要 markdown 代码块标记。"
     )
-    text = await chat(system, user, max_tokens=1800, caller="review_clues", timeout=180,
-                      provider=morning._LLM_PROVIDER)
+    text = await chat(system, user, max_tokens=1800, caller="review_clues", timeout=180)
     data = _loads_lenient(text)
     raw_list = data if isinstance(data, list) else (
         data.get("clues") if isinstance(data, dict) else [])
@@ -712,6 +840,7 @@ async def _ai_extract_clues(stock_reports: list[dict], ind_reports: list[dict],
             "logic": (c.get("logic") or "").strip(),
             "stocks": stocks,
             "source": (c.get("source") or "").strip(),
+            "time": (c.get("time") or "").strip(),
         })
     return clues[:12]
 
@@ -734,7 +863,12 @@ def _warm_clues() -> None:
                 asyncio.to_thread(review._collect_research_after_close), "clues_research", [], timeout=10)
             flash = await morning._safe(
                 asyncio.to_thread(_collect_flash_titles), "clues_flash", [], timeout=15)
-            clues = await _ai_extract_clues(stock_reports, ind_reports, research, flash)
+            jiuyan = await morning._safe(
+                asyncio.to_thread(_collect_jiuyan_clues), "clues_jiuyan", [], timeout=12)
+            feishu = await morning._safe(
+                asyncio.to_thread(_collect_feishu_clues), "clues_feishu", [], timeout=12)
+            community = (jiuyan or []) + (feishu or [])
+            clues = await _ai_extract_clues(stock_reports, ind_reports, research, flash, community)
             # 抽取成功（含空结果）即落库，避免反复重跑；AI 失败会抛异常→不写，下次再试
             await asyncio.to_thread(_db.set, _clues_ck(), {"clues": clues}, morning._AI_TTL, "review")
         except Exception as exc:  # noqa: BLE001
@@ -762,3 +896,422 @@ async def _section_clues() -> dict[str, Any]:
         return {"ok": True, "pending": True, "clues": [], "count": 0}
     clues = cached.get("clues") or []
     return {"ok": True, "pending": False, "clues": clues, "count": len(clues)}
+
+
+# ── 异动板块 + 严重异动提醒（全市场行情按阈值筛选，按行业板块聚合）──────────────────
+#
+# 「严重异动」口径对齐东财：振幅≥15% 或 换手率≥20% 或 3 日累计涨跌≥20%（另把接近涨跌停
+# ≥9.5% 也算异动）。先用 akshare 全市场实时行情(15min 进程内缓存)做廉价第一轮向量筛，
+# 再对候选集用本地日线算 3 日累计做第二轮；按行业板块聚合出「异动板块」，并列严重异动
+# 个股清单。code→行业 映射构建慢(需逐板块拉成分)，后台预热 + 7 天 db_cache；首次空映射
+# 时本次按「未分类」出。akshare 失败整体降级 ok:False，不拖垮复盘。
+
+_ABNORMAL_AMP = 15.0        # 振幅 %
+_ABNORMAL_TURN = 20.0       # 换手率 %
+_ABNORMAL_3D = 20.0         # 3 日累计涨跌 %
+_ABNORMAL_NEAR_LIMIT = 9.5  # 接近涨跌停
+
+_abnormal_spot_cache: dict = {"ts": 0.0, "df": None}
+_INDUSTRY_MAP_KEY = "review:code2ind"
+_INDUSTRY_MAP_TTL = 7 * 86400
+
+
+def _abnormal_spot_df():
+    """akshare 全市场实时行情，15min 进程内缓存。"""
+    import time
+    now = time.time()
+    if _abnormal_spot_cache["df"] is not None and now - _abnormal_spot_cache["ts"] < 900:
+        return _abnormal_spot_cache["df"]
+    try:
+        import akshare as ak
+        df = ak.stock_zh_a_spot_em()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("abnormal spot fetch failed: %s", exc)
+        return None
+    if df is not None and len(df):
+        _abnormal_spot_cache["df"] = df
+        _abnormal_spot_cache["ts"] = now
+    return df
+
+
+def _load_industry_map() -> dict:
+    """读 db_cache 里的 code→行业 映射(7 天)。"""
+    try:
+        from quantforge.data.storage import db_cache
+        return db_cache.get(_INDUSTRY_MAP_KEY, ttl_seconds=_INDUSTRY_MAP_TTL) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _build_industry_map() -> None:
+    """全量构建 code→行业 映射并落库(7 天)。akshare 逐板块拉成分，慢，仅后台跑。"""
+    try:
+        import akshare as ak
+        mp: dict[str, str] = {}
+        boards = ak.stock_board_industry_name_em()
+        names = (boards["板块名称"].tolist()
+                 if boards is not None and "板块名称" in boards else [])
+        for nm in names:
+            try:
+                cons = ak.stock_board_industry_cons_em(nm)
+            except Exception:  # noqa: BLE001
+                cons = None
+            if cons is None or "代码" not in cons:
+                continue
+            for code in cons["代码"].astype(str).tolist():
+                mp[code.zfill(6)] = nm
+        if mp:
+            from quantforge.data.storage import db_cache
+            db_cache.set(_INDUSTRY_MAP_KEY, mp, ttl_seconds=_INDUSTRY_MAP_TTL, category="review_lhb")
+            logger.info("industry map warmed: %d stocks", len(mp))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("industry map build failed: %s", exc)
+
+
+def _three_day_return(code: str) -> Optional[float]:
+    """本地日线算最近 3 个交易日累计涨跌幅(%)。无数据返回 None。"""
+    try:
+        from quantforge.data.storage import db_cache
+        bars = db_cache.kline_load(_norm6(code), "day", 6) or []
+    except Exception:  # noqa: BLE001
+        return None
+    closes = [float(b["close"]) for b in bars if b.get("close") is not None]
+    if len(closes) < 4:
+        return None
+    return round((closes[-1] / closes[-4] - 1) * 100, 2)
+
+
+def _abnormal_filter(ind_map: dict) -> tuple[list[dict], int]:
+    """全市场筛严重异动。返回 (alerts[:60], total)。best-effort。"""
+    import pandas as pd
+    df = _abnormal_spot_df()
+    if df is None or len(df) == 0:
+        return [], 0
+
+    def _col(cands: list[str]) -> Optional[str]:
+        for c in cands:
+            if c in df.columns:
+                return c
+        return None
+
+    c_code = _col(["代码", "code", "symbol"])
+    c_name = _col(["名称", "name"])
+    c_price = _col(["最新价", "price", "close"])
+    c_chg = _col(["涨跌幅", "change_pct"])
+    c_amp = _col(["振幅", "amplitude"])
+    c_turn = _col(["换手率", "turnover_rate"])
+    if not c_code or not c_chg or not c_amp or not c_turn:
+        return [], 0
+
+    df = df.copy()
+    for c in (c_chg, c_amp, c_turn, c_price):
+        if c:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+    mask = ((df[c_amp] >= _ABNORMAL_AMP) | (df[c_turn] >= _ABNORMAL_TURN)
+            | (df[c_chg].abs() >= _ABNORMAL_NEAR_LIMIT))
+    cands = df[mask]
+
+    alerts: list[dict] = []
+    for _, row in cands.iterrows():
+        code = str(row.get(c_code) or "").zfill(6)
+        if not code:
+            continue
+        chg = row.get(c_chg)
+        if chg is None or pd.isna(chg):
+            continue
+        amp = row.get(c_amp)
+        turn = row.get(c_turn)
+        reasons: list[str] = []
+        if amp is not None and not pd.isna(amp) and amp >= _ABNORMAL_AMP:
+            reasons.append(f"振幅{amp:.0f}%")
+        if turn is not None and not pd.isna(turn) and turn >= _ABNORMAL_TURN:
+            reasons.append(f"换手{turn:.0f}%")
+        if abs(chg) >= _ABNORMAL_NEAR_LIMIT:
+            reasons.append(f"涨跌{chg:+.1f}%")
+        r3 = _three_day_return(code)
+        if r3 is not None and abs(r3) >= _ABNORMAL_3D:
+            reasons.append(f"3日{r3:+.0f}%")
+        price = row.get(c_price) if c_price else None
+        alerts.append({
+            "code": code,
+            "name": str(row.get(c_name) or "") if c_name else "",
+            "price": None if (price is None or pd.isna(price)) else round(float(price), 2),
+            "change_pct": round(float(chg), 2),
+            "amplitude": None if (amp is None or pd.isna(amp)) else round(float(amp), 2),
+            "turnover_rate": None if (turn is None or pd.isna(turn)) else round(float(turn), 2),
+            "reason": reasons,
+            "sector": (ind_map or {}).get(code, ""),
+        })
+    total = len(alerts)
+    alerts.sort(key=lambda x: (-len(x["reason"]), -abs(x.get("change_pct") or 0)))
+    return alerts[:60], total
+
+
+def _abnormal_sectors(alerts: list[dict]) -> list[dict]:
+    """按行业板块聚合严重异动个股，返回 top10。"""
+    buckets: dict[str, list[dict]] = {}
+    for a in alerts:
+        sec = a.get("sector") or "未分类"
+        buckets.setdefault(sec, []).append(a)
+    rows: list[dict] = []
+    for sec, items in buckets.items():
+        chgs = [it["change_pct"] for it in items if isinstance(it.get("change_pct"), (int, float))]
+        rows.append({
+            "name": sec, "count": len(items),
+            "avg_change": round(sum(chgs) / len(chgs), 2) if chgs else None,
+            "net_change": round(sum(chgs), 2) if chgs else None,
+        })
+    rows.sort(key=lambda x: x["count"], reverse=True)
+    return rows[:10]
+
+
+async def _section_abnormal() -> dict[str, Any]:
+    """异动板块 + 严重异动提醒：akshare 全市场行情按阈值筛，按板块聚合。"""
+    ind_map = _load_industry_map()
+    if not ind_map:
+        # 首次无映射：后台预热(7天缓存)，本次按「未分类」出
+        try:
+            asyncio.create_task(asyncio.to_thread(_build_industry_map))
+        except RuntimeError:
+            pass
+    try:
+        alerts, total = await asyncio.to_thread(_abnormal_filter, ind_map)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("abnormal section failed: %s", exc)
+        return {"ok": False}
+    if not alerts:
+        return {"ok": True, "abnormal_sectors": [], "severe_alerts": [],
+                "total_severe": 0, "updated_at": _dt.datetime.now().isoformat(timespec="seconds")}
+    sectors = _abnormal_sectors(alerts)
+    return {
+        "ok": True,
+        "abnormal_sectors": sectors,
+        "severe_alerts": alerts,
+        "total_severe": total,
+        "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+# ── 强势板块（行业板块综合强度 Top 榜，零 LLM、纯读缓存）──────────────────────────
+#
+# 复盘收盘后给一屏「今天哪些行业板块真强」：复用 sector 的行业板块快照(预热器维护的
+# sector_boards 表) + 拥挤度计算里已算好的 momentum_nd(20日动量)/amount_share(成交占比)/
+# up_count+down_count(赚钱广度)，合成独立「强势分」(区别于拥挤度的「过热」视角——拥挤度高
+# 可能是风险而非强势)。每条带结构化 logic 说明为什么强。纯本地读、即时可见；sector 数据未
+# 预热时降级 ok:False，不拖垮复盘。行业=同花顺行业(ths_industry,与板块页同一口径)。
+
+async def _section_strong_sectors(top_n: int = 8) -> dict[str, Any]:
+    """强势板块：行业板块综合强度 Top 榜（涨幅+动量+广度+成交占比）。"""
+    try:
+        from quantforge.api.routes import sector as _sec
+        from quantforge.data.storage import db_cache as _db
+        boards = await _sec._crowding_boards("ths_industry")
+        if not boards:
+            return {"ok": False, "sectors": [], "count": 0}
+        history = await asyncio.to_thread(_db.sector_history_load, "ths_industry", 30)
+        crowded = await asyncio.to_thread(
+            _sec._compute_crowding, "ths_industry", boards, history, False)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("strong_sectors compute failed: %s", exc)
+        return {"ok": False, "sectors": [], "count": 0}
+
+    out_boards = (crowded or {}).get("boards") or []
+    if not out_boards:
+        return {"ok": False, "sectors": [], "count": 0}
+
+    # _compute_crowding 的 out_boards 没保留 leader_change，从原始快照按板块名补回。
+    lc_map = {b.get("name"): b.get("leader_change")
+              for b in boards if b.get("name")}
+
+    # 横截面分位（与 crowding 同口径）：涨幅 / 动量 / 成交占比
+    pct_chg = _sec._pctile_map([(i, b.get("change_pct")) for i, b in enumerate(out_boards)])
+    pct_mom = _sec._pctile_map([(i, b.get("momentum_nd")) for i, b in enumerate(out_boards)])
+    pct_amt = _sec._pctile_map([(i, b.get("amount_share")) for i, b in enumerate(out_boards)])
+
+    rows: list[dict] = []
+    for i, b in enumerate(out_boards):
+        chg = b.get("change_pct")
+        # 真强势不收绿：当日须为红盘
+        if not isinstance(chg, (int, float)) or chg <= 0:
+            continue
+        mom = b.get("momentum_nd")
+        up = b.get("up_count") or 0
+        dn = b.get("down_count") or 0
+        breadth = round(up / (up + dn) * 100, 1) if (up + dn) else None
+        # 强势分：涨幅35% + 动量30% + 广度20%(直接0-100) + 成交占比15%（缺因子按0计）
+        score = round(
+            0.35 * (pct_chg.get(i) or 0)
+            + 0.30 * (pct_mom.get(i) or 0)
+            + 0.20 * (breadth or 0)
+            + 0.15 * (pct_amt.get(i) or 0), 1)
+        leader = b.get("leader") or ""
+        lc = lc_map.get(b.get("name"))
+        # 结构化 logic：量化事实依据，一眼看懂为什么强
+        bits = [f"当日{chg:+.1f}%"]
+        if isinstance(mom, (int, float)):
+            bits.append(f"20日{mom:+.1f}%")
+        if breadth is not None:
+            bits.append(f"上涨{breadth:.0f}%")
+        if leader:
+            bits.append("领涨" + leader +
+                        (f"{lc:+.1f}%" if isinstance(lc, (int, float)) else ""))
+        rows.append({
+            "name": b.get("name"), "change_pct": round(chg, 2),
+            "momentum_20d": mom, "breadth": breadth,
+            "amount_share": b.get("amount_share"), "score": score,
+            "leader": leader, "leader_change": lc, "logic": " · ".join(bits),
+        })
+
+    rows.sort(key=lambda x: x["score"], reverse=True)
+    return {
+        "ok": True, "sectors": rows[:top_n], "count": len(rows),
+        "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+# ── 强势股票（连板+涨幅+龙虎榜资金+四维动能 综合强度 Top 榜）──────────────────────
+#
+# 复盘收盘后给一屏「今天哪些个股真强」：融合连板梯队(高度龙头) + 龙虎榜净买(资金认可) +
+# 涨幅榜(当日强度) + 四维动能(趋势强度，best-effort)，合成强势分。接收已抓取的 limit/lhb
+# 避免重复抓；动能对候选股并发读本地日线计算，无数据/超时则该维度记 0、不阻塞。每条带
+# 结构化 logic 说明为什么强。各源独立兜底，单源失败不拖垮复盘。
+
+def _stock_momentum_score(code: str) -> tuple[Optional[int], Optional[str]]:
+    """读本地日线算四维动能，返回 (score 0-100, state)。无数据/出错返回 (None, None)。"""
+    try:
+        from quantforge.data.storage import db_cache
+        from quantforge.analysis.momentum import compute_momentum
+        bars = db_cache.kline_load(_norm6(code), "day", 90) or []
+        if len(bars) < 30:
+            return None, None
+        cur = (compute_momentum(bars) or {}).get("current") or {}
+        score = cur.get("score")
+        return (int(round(score)) if isinstance(score, (int, float)) else None,
+                cur.get("state"))
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+async def _section_strong_stocks(limit: Optional[dict] = None,
+                                  lhb: Optional[dict] = None,
+                                  top_n: int = 12) -> dict[str, Any]:
+    """强势股票：连板+涨幅+龙虎榜+四维动能 综合 Top 榜。best-effort，各源独立兜底。"""
+    # 候选汇集：code(6位) → {name, change_pct, price, lianban, lhb_net, is_inst}
+    cand: dict[str, dict] = {}
+
+    def _c(code: str) -> dict:
+        code = _norm6(str(code or "")).zfill(6)
+        return cand.setdefault(code, {
+            "code": code, "name": "", "change_pct": None, "price": None,
+            "lianban": 0, "lhb_net": None, "is_inst": False})
+
+    # 1) 连板梯队（高度龙头）
+    ladders = (limit.get("ladders") or []) if isinstance(limit, dict) else []
+    for ld in ladders:
+        lb = ld.get("lianban") or 0
+        for s in (ld.get("stocks") or []):
+            c = _c(s.get("code"))
+            c["lianban"] = max(c.get("lianban") or 0, lb)
+            if s.get("name") and not c["name"]:
+                c["name"] = s.get("name")
+            if s.get("change_pct") is not None:
+                c["change_pct"] = s.get("change_pct")
+            if s.get("price") is not None:
+                c["price"] = s.get("price")
+
+    # 2) 龙虎榜净买（资金认可，只取净买>0）
+    for it in (lhb.get("items") or []) if isinstance(lhb, dict) else []:
+        net = it.get("net")
+        if not isinstance(net, (int, float)) or net <= 0:
+            continue
+        c = _c(it.get("code"))
+        c["lhb_net"] = net
+        c["is_inst"] = bool(it.get("is_inst"))
+        if it.get("name") and not c["name"]:
+            c["name"] = it.get("name")
+        if it.get("change_pct") is not None:
+            c["change_pct"] = it.get("change_pct")
+        if it.get("close") is not None and c["price"] is None:
+            c["price"] = it.get("close")
+
+    # 3) 涨幅榜（补量 + 确保有当日涨幅/价格）
+    try:
+        from quantforge.data.storage import db_cache
+        rows, _ = db_cache.quote_query(sort_by="change_pct", order="desc",
+                                        filter_type="gainers", page=1, page_size=30)
+        for r in rows:
+            c = _c(r.get("code"))
+            c["change_pct"] = r.get("change_pct")
+            c["price"] = r.get("price")
+            if r.get("name") and not c["name"]:
+                c["name"] = r.get("name")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("strong_stocks gainers fetch failed: %s", exc)
+
+    if not cand:
+        return {"ok": False, "stocks": [], "count": 0}
+
+    # 4) 四维动能（best-effort：并发线程池 + 整体限时 8s，超时则该维度全 None）
+    codes = list(cand.keys())[:40]  # 仅对前 40 个候选算动能，控制开销
+    mom_map: dict[str, tuple] = {}
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(*[asyncio.to_thread(_stock_momentum_score, c) for c in codes]),
+            timeout=8)
+        mom_map = {c: r for c, r in zip(codes, results)}
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("strong_stocks momentum degraded: %s", exc)
+
+    # 5) 强势分合成（横截面分位用 sector._pctile_map）
+    from quantforge.api.routes import sector as _sec
+    items = list(cand.values())
+    pct_chg = _sec._pctile_map([(i, c.get("change_pct")) for i, c in enumerate(items)])
+    pct_net = _sec._pctile_map([(i, c.get("lhb_net")) for i, c in enumerate(items)])
+
+    rows: list[dict] = []
+    for i, c in enumerate(items):
+        chg = c.get("change_pct")
+        if not isinstance(chg, (int, float)):
+            continue
+        lb = c.get("lianban") or 0
+        net = c.get("lhb_net")
+        sc, _st = mom_map.get(c["code"], (None, None))
+        # 连板25% + 涨幅分位25% + 龙虎榜净买分位20% + 动能25% + 涨停加分5
+        lianban_score = min(lb, 5) / 5 * 25
+        chg_score = (pct_chg.get(i) or 0) / 100 * 25
+        net_score = ((pct_net.get(i) or 0) / 100 * 20) if isinstance(net, (int, float)) else 0
+        mom_score = (sc / 100 * 25) if isinstance(sc, (int, float)) else 0
+        limit_bonus = 5 if chg >= 9.9 else 0
+        score = round(lianban_score + chg_score + net_score + mom_score + limit_bonus, 1)
+
+        # tag：取最显著标签（连板>涨停>机构>游资>动能>涨幅）
+        if lb >= 2:
+            tag = f"{lb}连板"
+        elif chg >= 9.9:
+            tag = "涨停"
+        elif isinstance(net, (int, float)) and c.get("is_inst"):
+            tag = "机构净买"
+        elif isinstance(net, (int, float)):
+            tag = "游资净买"
+        elif isinstance(sc, (int, float)) and sc >= 60:
+            tag = "动能转强"
+        else:
+            tag = "涨幅居前"
+
+        # logic：量化事实依据
+        bits = []
+        if lb >= 2:
+            bits.append(f"{lb}连板")
+        if isinstance(net, (int, float)):
+            bits.append(("机构" if c.get("is_inst") else "游资") + f"净买{net:+.1f}亿")
+        if isinstance(sc, (int, float)):
+            bits.append(f"动能{sc:.0f}")
+        bits.append(f"当日{chg:+.1f}%")
+        rows.append({
+            "code": c["code"], "name": c["name"] or c["code"], "price": c.get("price"),
+            "change_pct": round(chg, 2), "score": score, "tag": tag,
+            "logic": " · ".join(bits),
+        })
+
+    rows.sort(key=lambda x: x["score"], reverse=True)
+    return {"ok": True, "stocks": rows[:top_n], "count": len(rows)}

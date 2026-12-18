@@ -3,13 +3,14 @@
     <div class="auth-card">
       <div class="auth-header">
         <div class="auth-logo">
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#e11d2a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#609aff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="22 7 13.5 15.5 8.5 10.5 2 17"></polyline>
             <polyline points="16 7 22 7 22 13"></polyline>
           </svg>
         </div>
         <h1 class="auth-title">{{ isLogin ? '登录' : '注册' }}</h1>
-        <p class="auth-subtitle">{{ isLogin ? '欢迎回到 QuantForge' : '创建您的 QuantForge 账户' }}</p>
+        <p class="auth-subtitle">{{ isLogin ? '使用 QuantForge 账号进入 A 股交易指挥台' : '创建您的 QuantForge 账户' }}</p>
+        <div class="auth-en">STOCK TRADE AI　/　3.0</div>
       </div>
 
       <div v-if="errorMessage" class="auth-error">{{ errorMessage }}</div>
@@ -29,14 +30,15 @@
         </div>
 
         <div v-if="!isLogin" class="form-group">
-          <label for="email">邮箱</label>
+          <label for="phone">手机号</label>
           <input
-            id="email"
-            v-model="form.email"
-            type="email"
+            id="phone"
+            v-model="form.phone"
+            type="tel"
+            maxlength="11"
             required
-            placeholder="请输入邮箱"
-            autocomplete="email"
+            placeholder="请输入 11 位手机号"
+            autocomplete="tel"
           />
         </div>
 
@@ -92,17 +94,19 @@ const successMessage = ref('')
 
 const form = reactive({
   username: '',
-  email: '',
+  phone: '',
   password: '',
   confirmPassword: ''
 })
+
+const PHONE_RE = /^1[3-9]\d{9}$/
 
 const toggleMode = () => {
   isLogin.value = !isLogin.value
   errorMessage.value = ''
   successMessage.value = ''
   form.username = ''
-  form.email = ''
+  form.phone = ''
   form.password = ''
   form.confirmPassword = ''
 }
@@ -115,13 +119,17 @@ const handleSubmit = async () => {
     errorMessage.value = '两次输入的密码不一致'
     return
   }
+  if (!isLogin.value && form.phone && !PHONE_RE.test(form.phone.trim())) {
+    errorMessage.value = '请输入正确的 11 位手机号'
+    return
+  }
 
   loading.value = true
   try {
     if (isLogin.value) {
       await authStore.login(form.username, form.password)
     } else {
-      await authStore.register(form.username, form.email, form.password)
+      await authStore.register(form.username, form.phone.trim(), form.password)
     }
     successMessage.value = isLogin.value ? '登录成功！' : '注册成功！'
     setTimeout(() => {
@@ -141,14 +149,21 @@ const handleSubmit = async () => {
 
 <style scoped>
 .auth-container {
-  /* 页面级强调色锁定为品牌红(与 logo 一致),不污染全局 --accent */
-  --auth-accent: #e11d2a;
-  --auth-accent-strong: #c01622;
+  --auth-accent: #609aff;
+  --auth-accent-strong: #3267e6;
+  --bg-base: #090f1c;
+  --bg-surface: #101928;
+  --text-1: #f4f7ff;
+  --text-2: #c6d1e4;
+  --text-3: #9badc8;
+  --border: #28364b;
+  height: 100dvh;
+  overflow: auto;
   min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, var(--bg-base) 0%, var(--bg-surface) 100%);
+  background: radial-gradient(ellipse at top, #122953, transparent 65%), var(--bg-base);
   padding: 24px;
 }
 
@@ -160,6 +175,14 @@ const handleSubmit = async () => {
   padding: 40px 32px;
   box-shadow: 0 20px 60px rgba(15,23,42,0.12);
   border: 1px solid var(--border);
+  position: relative;
+  overflow: hidden;
+}
+/* 卡顶渐变饰线,印章式收口 */
+.auth-card::before {
+  content: '';
+  position: absolute; top: 0; left: 0; right: 0; height: 3px;
+  background: linear-gradient(90deg, #609aff, rgba(80, 137, 255,0.25) 55%, transparent);
 }
 
 .auth-header {
@@ -170,7 +193,7 @@ const handleSubmit = async () => {
 .auth-logo {
   width: 56px;
   height: 56px;
-  background: rgba(225, 29, 42, 0.1);
+  background: rgba(80, 137, 255, 0.1);
   border-radius: 14px;
   display: flex;
   align-items: center;
@@ -189,6 +212,15 @@ const handleSubmit = async () => {
   font-size: 14px;
   color: var(--text-3);
   margin: 0;
+}
+
+.auth-en {
+  font-family: var(--font-en);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  color: var(--text-3);
+  margin-top: 10px;
 }
 
 .auth-error, .auth-success {
@@ -241,7 +273,7 @@ const handleSubmit = async () => {
 
 .form-group input:focus {
   border-color: var(--auth-accent);
-  box-shadow: 0 0 0 3px rgba(225, 29, 42, 0.15);
+  box-shadow: 0 0 0 3px rgba(80, 137, 255, 0.15);
 }
 
 .form-group input::placeholder {
@@ -264,7 +296,7 @@ const handleSubmit = async () => {
 
 .auth-button:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: 0 10px 20px rgba(225, 29, 42, 0.3);
+  box-shadow: 0 10px 20px rgba(80, 137, 255, 0.3);
 }
 
 .auth-button:active:not(:disabled) {
@@ -305,5 +337,10 @@ const handleSubmit = async () => {
 
 .auth-link:hover {
   color: var(--auth-accent-strong);
+}
+
+/* 窄屏收紧卡片内边距，腾出更多输入空间 */
+@media (max-width: 480px) {
+  .auth-card { padding: 28px 20px; }
 }
 </style>

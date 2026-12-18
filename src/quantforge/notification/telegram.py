@@ -39,9 +39,8 @@ class TelegramNotifier(BaseNotifier):
                 }, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     if resp.status == 200:
                         return NotifyResult(self.channel_name, True)
-                    err = await resp.text()
-                    logger.warning(f"Telegram notify failed ({resp.status}): {err}")
-                    return NotifyResult(self.channel_name, False, err[:200])
+                    logger.warning(f"Telegram notify failed ({resp.status})")
+                    return NotifyResult(self.channel_name, False, f"HTTP {resp.status}")
         except Exception as e:
-            logger.warning(f"Telegram notify error: {e}")
-            return NotifyResult(self.channel_name, False, str(e))
+            logger.warning(f"Telegram notify error: {type(e).__name__}")
+            return NotifyResult(self.channel_name, False, type(e).__name__)

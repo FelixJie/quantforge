@@ -4,16 +4,33 @@ After=network.target
 
 [Service]
 Type=simple
-User=www-data
-Group=www-data
+User=nginx
+Group=nginx
 WorkingDirectory=/opt/quantforge
 Environment="PATH=/opt/quantforge/.venv/bin"
+Environment="PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright"
 EnvironmentFile=/opt/quantforge/.env
-ExecStart=/opt/quantforge/.venv/bin/uvicorn quantforge.api.app:app --host 127.0.0.1 --port 8000 --workers 2
-Restart=on-failure
+# workers=1（2026-09-08 由 2 改 1）：2G 内存机双 worker 基线即吃紧（swap 抖动），
+# 且宿主层专杀大 RSS 的 leader worker；后台循环本就只在 leader 一个进程跑，
+# 单进程省一半基线内存，被杀/pong 超时风险都显著降低。
+ExecStart=/opt/quantforge/.venv/bin/uvicorn quantforge.api.app:app --host 127.0.0.1 --port 8000 --workers 1
+# always 而非 on-failure：uvicorn worker 启动失败会以 status=0 优雅退出父进程，
+# on-failure 视为正常退出不拉起 → 服务 dead 无人管（2026-09-08 事故停摆 1h49m）。
+# always 对所有退出码(含 0)都拉起，仅 systemctl stop 手动停不拉。
+Restart=always
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
+# 内存护栏(2026-09-08/09-11 两次整机冻结后定稿):2G 机器上 uvicorn 实际足迹 ~3G
+# (RSS ~1.3G + 冷页 ~1.7G 躺 swap)。MemoryHigh 先施压让内核在 cgroup 内回收,
+# MemoryMax 硬顶保证 OOM 只杀本服务不拖死整机;MemorySwapMax 在 systemd 239 +
+# cgroup v1 上不生效(memsw 仍 unlimited),swap 风抖由 qf-thrash-guard 哨兵兜底。
+MemoryHigh=2303M
+MemoryMax=2787M
+MemorySwapMax=1024M
+OOMScoreAdjust=600
+# 冻死边缘的进程 SIGTERM 收不住,25s 后直接 SIGKILL,保证 Restart=always 转得动
+TimeoutStopSec=25
 
 [Install]
 WantedBy=multi-user.target

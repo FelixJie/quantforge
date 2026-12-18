@@ -34,11 +34,11 @@ backtest:
   # Default initial capital (CNY)
   initial_capital: 1000000.0
   # Commission rate
-  commission_rate: 0.0003
+  commission_rate: 0.0001
   # Minimum commission (CNY)
   min_commission: 5.0
   # Stamp tax (sell only)
-  stamp_tax_rate: 0.001
+  stamp_tax_rate: 0.0005
   # Slippage (ticks)
   slippage: 1
   # T+1 settlement

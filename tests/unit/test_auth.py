@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import timedelta
 
 import pytest
@@ -105,3 +106,62 @@ def test_is_admin_empty_user():
     """空 user 不是管理员。"""
     assert auth.is_admin({}) is False
     assert auth.is_admin(None) is False
+
+
+# ── 手机号校验与查找 ────────────────────────────────────────────────────────
+def test_phone_regex_accepts_valid_mainland_mobile():
+    """11 位大陆手机号（1 开头，第二位 3-9）通过校验。"""
+    assert auth._PHONE_RE.match("13800138000")
+    assert auth._PHONE_RE.match("19912345678")
+    assert auth._PHONE_RE.match("17012345678")
+
+
+def test_phone_regex_rejects_invalid():
+    """位数不对/非 1 开头/第二位越界/含非数字都拒绝。"""
+    assert not auth._PHONE_RE.match("12345678901")       # 第二位 2
+    assert not auth._PHONE_RE.match("1380013800")        # 10 位
+    assert not auth._PHONE_RE.match("138001380001")      # 12 位
+    assert not auth._PHONE_RE.match("23800138000")       # 非 1 开头
+    assert not auth._PHONE_RE.match("1380013800a")       # 含字母
+    assert not auth._PHONE_RE.match("")                  # 空
+
+
+def test_get_user_by_phone(monkeypatch):
+    """_get_user_by_phone 按手机号命中用户；旧格式用户（无 phone）不误命中。"""
+    users = {"users": [
+        {"username": "alice", "phone": "13800138000"},
+        {"username": "legacy", "email": "legacy@x.com"},  # 历史用户无 phone
+    ]}
+    monkeypatch.setattr(auth, "_load_users", lambda: users)
+    assert auth._get_user_by_phone("13800138000")["username"] == "alice"
+    assert auth._get_user_by_phone("13900139000") is None
+
+
+# ── 登录失败限流 ────────────────────────────────────────────────────────────
+def test_login_lockout_after_max_fails(monkeypatch):
+    """连续失败达到上限后被锁；锁定期内 _login_gate 抛 429。"""
+    monkeypatch.setattr(auth, "_login_fails", {})
+    key_ip, key_user = "1.2.3.4", "bruteforce"
+    for _ in range(auth._LOGIN_MAX_FAILS):
+        auth._login_record_fail(key_ip, key_user)
+    with pytest.raises(Exception) as exc:
+        auth._login_gate(key_ip, key_user)
+    assert getattr(exc.value, "status_code", None) == 429
+
+
+def test_login_lockout_expires(monkeypatch):
+    """锁定期过后 _login_gate 放行，计数已清零可重新累计。"""
+    monkeypatch.setattr(auth, "_login_fails", {})
+    for _ in range(auth._LOGIN_MAX_FAILS):
+        auth._login_record_fail("5.6.7.8", "expired")
+    # 把锁定截止时间拨到过去，模拟时间流逝
+    auth._login_fails["5.6.7.8|expired"][1] = time.time() - 1
+    auth._login_gate("5.6.7.8", "expired")  # 不应抛异常
+
+
+def test_login_failures_below_limit_do_not_lock(monkeypatch):
+    """失败次数未达上限时不锁定，成功登录后计数清零由调用方负责（此处验证不抛 429）。"""
+    monkeypatch.setattr(auth, "_login_fails", {})
+    for _ in range(auth._LOGIN_MAX_FAILS - 1):
+        auth._login_record_fail("9.9.9.9", "ok")
+    auth._login_gate("9.9.9.9", "ok")  # 不应抛异常

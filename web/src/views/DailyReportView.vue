@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 
 const route = useRoute()
@@ -27,24 +27,44 @@ async function loadHistory() {
   } catch { dates.value = [] }
 }
 
-async function load() {
-  loading.value = true; err.value = ''
+async function load(force = false, silent = false) {
+  if (!silent) { loading.value = true; err.value = '' }
   try {
     const token = localStorage.getItem('token')
-    const q = selectedDate.value ? `?date=${selectedDate.value}` : ''
+    const params = []
+    if (selectedDate.value) params.push(`date=${selectedDate.value}`)
+    if (force && !selectedDate.value) params.push('force=true')
+    const q = params.length ? '?' + params.join('&') : ''
     const res = await fetch(`/api/${mode.value}/summary${q}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {}
     })
     if (!res.ok) throw new Error('HTTP ' + res.status)
     data.value = await res.json()
   } catch (e) {
-    err.value = String(e)
+    if (!silent) err.value = String(e)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
+  // 有待生成块(三段正文/线索/隔夜美股)时自动轮询，无需手动点刷新
+  if (hasPending()) startPoll(); else stopPoll()
+}
+
+function hasPending() {
+  const d = data.value
+  return !!(d && !selectedDate.value && (
+    d.brief?.pending || d.clues?.pending || d.overnight_us?.analysis_pending))
+}
+let pollTimer = null
+function startPoll() {
+  if (pollTimer) return
+  pollTimer = setInterval(() => load(false, true), 60000)
+}
+function stopPoll() {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
 }
 
 onMounted(() => { loadHistory(); load() })
+onUnmounted(stopPoll)
 
 const isArchived = computed(() => !!data.value?.archived || !!selectedDate.value)
 const isEmpty = computed(() => !!data.value?.empty)
@@ -58,6 +78,11 @@ const riskLvCls = (lv) => ({ '高': 'lv-high', '中': 'lv-mid', '低': 'lv-low' 
 const clueCls = (type) => ({
   '订单中标': 'order', '涨价缺口': 'price', '新产品': 'product', '政策事件': 'policy',
 }[type] || 'other')
+// 线索来源平台 → 徽标配色（韭研/飞书群/财联社/研报/纪要）
+const srcCls = (src) => ({
+  '韭研公社': 'src-jiuyan', '飞书群': 'src-feishu', '财联社': 'src-cls',
+  '研报': 'src-report', '纪要': 'src-research', '快讯': 'src-cls',
+}[src] || 'src-other')
 function fmtYi(v) {
   if (v == null) return '—'
   const yi = v / 1e8
@@ -69,6 +94,17 @@ const trendCls = (label) => ({
   '多头排列': 'strong-up', '偏多': 'mild-up',
   '空头排列': 'strong-down', '偏弱': 'mild-down',
 }[label] || 'neutral')
+// 强势板块分 → 徽标配色（≥70红 / ≥50橙 / 余灰）
+const scoreCls = (v) => v == null ? '' : v >= 70 ? 'hi' : v >= 50 ? 'mid' : 'lo'
+// 强势股票 tag → 配色（连板/涨停=红 · 机构=紫 · 游资=橙 · 动能=蓝）
+const stockTagCls = (tag) => {
+  if (!tag) return ''
+  if (tag.includes('连板') || tag === '涨停') return 'lb'
+  if (tag.includes('机构')) return 'inst'
+  if (tag.includes('游资')) return 'hm'
+  if (tag.includes('动能')) return 'mom'
+  return ''
+}
 
 // 复盘三段正文（AI：盘面回顾 / 调研纪要 / 操作建议·看好板块）
 const brief = computed(() => data.value?.brief || {})
@@ -120,17 +156,17 @@ const marginChart = computed(() => {
 
 <template>
   <div class="report">
-    <div class="page-head">
+    <div class="qf-page-head">
       <div class="head-left">
-        <h1>{{ mode === 'morning' ? '🌅 每日晨报' : '📕 每日复盘' }}</h1>
-        <span class="upd-note muted">{{ mode === 'morning' ? '每日早上 8:00 更新' : '每日晚上 22:00 更新' }}</span>
+        <div class="qf-title">{{ mode === 'morning' ? '每日晨报' : '每日复盘' }} <span class="qf-en">{{ mode === 'morning' ? 'Morning Brief' : 'Daily Review' }}</span></div>
+        <span class="upd-note muted">{{ mode === 'morning' ? '每日早上 8:00 更新' : '0:00-22:00 每小时更新 · 22:00 终盘定稿' }}</span>
       </div>
       <div class="head-right">
-        <select class="date-sel" v-model="selectedDate" @change="load">
+        <select class="date-sel" v-model="selectedDate" @change="load()">
           <option value="">今日（实时）</option>
           <option v-for="d in dates" :key="d" :value="d">{{ d }}</option>
         </select>
-        <button class="btn-ghost" @click="load" :disabled="loading">刷新</button>
+        <button class="btn-ghost" @click="load(true)" :disabled="loading">刷新</button>
       </div>
     </div>
 
@@ -169,25 +205,26 @@ const marginChart = computed(() => {
 
     <!-- ───────── 晨报专属板块 ───────── -->
     <template v-if="mode === 'morning'">
-      <!-- 隔夜美股（180K「隔夜北美小结」AI 读图分析 + 缩略原图）-->
+      <!-- 隔夜美股（180K「隔夜北美小结」读图分析；180K 未更新时用美股指数+快讯 AI 兜底）-->
       <section class="card overnight" v-if="data.overnight_us">
         <div class="panel-header"><h2>🌎 隔夜美股</h2>
-          <span class="muted" v-if="data.overnight_us.created_at">{{ data.overnight_us.created_at.slice(5,16).replace('T',' ') }} · 180K</span>
+          <span class="muted" v-if="data.overnight_us.source === 'fallback'">综合快讯</span>
+          <span class="muted" v-else-if="data.overnight_us.created_at">{{ data.overnight_us.created_at.slice(5,16).replace('T',' ') }} · 180K</span>
         </div>
         <template v-if="data.overnight_us.ok && !data.overnight_us.empty">
           <p class="overnight-title">{{ data.overnight_us.title }}</p>
           <ul v-if="data.overnight_us.analysis" class="ai-view bullets">
             <li v-for="(b, i) in bulletize(data.overnight_us.analysis)" :key="i">{{ b }}</li>
           </ul>
-          <p v-else-if="data.overnight_us.analysis_pending" class="muted">AI 读图分析生成中，稍后刷新…</p>
-          <div class="overnight-imgs" v-if="data.overnight_us.images?.length">
+          <p v-else-if="data.overnight_us.analysis_pending" class="muted">{{ data.overnight_us.source === 'fallback' ? '隔夜美股分析生成中，稍后刷新…' : 'AI 读图分析生成中，稍后刷新…' }}</p>
+          <div class="overnight-imgs" v-if="data.overnight_us.source !== 'fallback' && data.overnight_us.images?.length">
             <span class="muted img-hint">原图（点击放大）</span>
             <div class="thumbs">
               <img v-for="(u, i) in data.overnight_us.images" :key="i" :src="u" class="thumb" loading="lazy" referrerpolicy="no-referrer" @click="zoomImg = u" />
             </div>
           </div>
         </template>
-        <p v-else class="muted">暂无隔夜北美小结（180K）。</p>
+        <p v-else class="muted">{{ data.overnight_us.source === 'fallback' ? '暂无隔夜美股信息（180K 未更新且无可用快讯）。' : '暂无隔夜北美小结（180K）。' }}</p>
       </section>
 
       <!-- 一·消息面 -->
@@ -283,7 +320,8 @@ const marginChart = computed(() => {
                   <a v-if="s.code" class="clue-chip link" :href="`/stock/${s.code}`" target="_blank" rel="noopener">{{ s.name }}</a>
                   <span v-else class="clue-chip dim">{{ s.name }}</span>
                 </template>
-                <span class="clue-source muted" v-if="c.source">· {{ c.source }}</span>
+                <span class="clue-time muted" v-if="c.time">🕒 {{ c.time }}</span>
+                <span class="clue-src" :class="srcCls(c.source)" v-if="c.source">{{ c.source }}</span>
               </div>
             </div>
           </div>
@@ -348,6 +386,34 @@ const marginChart = computed(() => {
         </div>
       </section>
 
+      <!-- 异动板块 · 严重异动（振幅≥15% / 换手≥20% / 3日累计≥20%）-->
+      <section class="card fw" v-if="data.abnormal?.ok && (data.abnormal.severe_alerts?.length || data.abnormal.abnormal_sectors?.length)">
+        <div class="fw-head"><span class="fw-no ab">⚡</span><h3>异动板块 · 严重异动</h3>
+          <span class="muted" v-if="data.abnormal.total_severe != null">严重异动 {{ data.abnormal.total_severe }} 只<span v-if="data.abnormal.updated_at"> · {{ data.abnormal.updated_at.slice(11,16) }}</span></span></div>
+        <div v-if="data.abnormal.abnormal_sectors?.length" class="ab-sectors">
+          <span v-for="s in data.abnormal.abnormal_sectors" :key="s.name" class="ab-sec">
+            <b class="ab-sec-name">{{ s.name }}</b>
+            <span class="ab-sec-cnt">{{ s.count }}只</span>
+            <span class="mono ab-sec-chg" :class="cls(s.avg_change)" v-if="s.avg_change != null">{{ pct(s.avg_change) }}</span>
+          </span>
+        </div>
+        <div v-if="data.abnormal.severe_alerts?.length" class="ab-scroll">
+          <table class="data-table ab-table">
+            <thead><tr><th>名称</th><th class="num">涨跌幅</th><th class="num">振幅</th><th class="num">换手</th><th>触发</th><th>板块</th></tr></thead>
+            <tbody>
+              <tr v-for="a in data.abnormal.severe_alerts" :key="a.code">
+                <td><a v-if="a.code" :href="`/stock/${a.code}`" target="_blank" rel="noopener" class="link">{{ a.name || a.code }}</a><span v-else>{{ a.name || a.code }}</span></td>
+                <td class="mono num" :class="cls(a.change_pct)">{{ pct(a.change_pct) }}</td>
+                <td class="mono num">{{ a.amplitude != null ? a.amplitude + '%' : '—' }}</td>
+                <td class="mono num">{{ a.turnover_rate != null ? a.turnover_rate + '%' : '—' }}</td>
+                <td class="ab-reason"><span v-for="(r, i) in a.reason" :key="i" class="ab-tag">{{ r }}</span></td>
+                <td class="muted ab-sector">{{ a.sector || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <!-- 龙头股票 -->
       <section class="card fw" v-if="data.dragons?.ok">
         <div class="fw-head"><span class="fw-no dr">🐉</span><h3>龙头股票</h3></div>
@@ -361,6 +427,38 @@ const marginChart = computed(() => {
         <p v-else class="muted">暂无龙头数据。</p>
       </section>
 
+      <!-- 强势板块（行业板块综合强度 Top 榜 · 涨幅+动量+广度+成交占比）-->
+      <section class="card fw" v-if="data.strong_sectors?.ok && data.strong_sectors.sectors?.length">
+        <div class="fw-head"><span class="fw-no ss">🛡️</span><h3>强势板块</h3>
+          <span class="muted">综合强度 Top{{ data.strong_sectors.sectors.length }} · 涨幅/动量/广度/资金</span></div>
+        <table class="data-table strong-sec-table responsive-table">
+          <thead><tr><th>板块</th><th class="num">涨幅</th><th class="num">强势分</th><th>逻辑</th></tr></thead>
+          <tbody>
+            <tr v-for="s in data.strong_sectors.sectors" :key="s.name">
+              <td class="sec-name cell-primary" data-label="板块">{{ s.name }}</td>
+              <td class="mono num" data-label="涨幅" :class="cls(s.change_pct)">{{ pct(s.change_pct) }}</td>
+              <td class="num" data-label="强势分"><span class="score-badge" :class="scoreCls(s.score)">{{ s.score }}</span></td>
+              <td class="ss-logic muted" data-label="逻辑">{{ s.logic }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- 强势股票（连板+涨幅+龙虎榜资金+四维动能 综合 Top 榜）-->
+      <section class="card fw" v-if="data.strong_stocks?.ok && data.strong_stocks.stocks?.length">
+        <div class="fw-head"><span class="fw-no ss">🔥</span><h3>强势股票</h3>
+          <span class="muted">综合强度 Top{{ data.strong_stocks.stocks.length }} · 连板/资金/动能</span></div>
+        <div class="dragon-list">
+          <div v-for="s in data.strong_stocks.stocks" :key="s.code" class="dragon-row strong-stock-row">
+            <span class="dragon-tag" :class="stockTagCls(s.tag)">{{ s.tag }}</span>
+            <a v-if="s.code" class="ss-name link" :href="`/stock/${s.code}`" target="_blank" rel="noopener">{{ s.name }}</a>
+            <b v-else class="ss-name">{{ s.name }}</b>
+            <span class="mono" :class="cls(s.change_pct)">{{ pct(s.change_pct) }}</span>
+            <span class="muted dragon-reason">{{ s.logic }}</span>
+          </div>
+        </div>
+      </section>
+
       <!-- 自选股梳理 -->
       <section class="card fw">
         <div class="fw-head"><span class="fw-no wl">⭐</span><h3>自选股梳理</h3>
@@ -369,15 +467,15 @@ const marginChart = computed(() => {
             <b :class="cls(data.watchlist_review.totals.pnl)">{{ data.watchlist_review.totals.pnl >= 0 ? '+' : '' }}{{ fmtMoney(data.watchlist_review.totals.pnl) }}（{{ pct(data.watchlist_review.totals.pnl_pct) }}）</b>
           </span>
           <span class="muted" v-else-if="data.watchlist_review?.count">{{ data.watchlist_review.count }} 只</span></div>
-        <table v-if="data.watchlist_review?.items?.length" class="data-table hold-table">
+        <table v-if="data.watchlist_review?.items?.length" class="data-table hold-table responsive-table">
           <thead><tr><th>名称</th><th class="num">现价</th><th class="num">今日</th><th class="num">成本</th><th class="num">盈亏</th></tr></thead>
           <tbody>
             <tr v-for="h in data.watchlist_review.items" :key="h.code">
-              <td>{{ h.name }}</td>
-              <td class="mono num">{{ h.price ?? '—' }}</td>
-              <td class="mono num" :class="cls(h.change_pct)">{{ pct(h.change_pct) }}</td>
-              <td class="mono num">{{ h.cost_price ?? '—' }}</td>
-              <td class="mono num" :class="cls(h.pnl_pct)">{{ h.pnl_pct != null ? pct(h.pnl_pct) : '—' }}</td>
+              <td class="cell-primary" data-label="名称">{{ h.name }}</td>
+              <td class="mono num" data-label="现价">{{ h.price ?? '—' }}</td>
+              <td class="mono num" data-label="今日" :class="cls(h.change_pct)">{{ pct(h.change_pct) }}</td>
+              <td class="mono num" data-label="成本">{{ h.cost_price ?? '—' }}</td>
+              <td class="mono num" data-label="盈亏" :class="cls(h.pnl_pct)">{{ h.pnl_pct != null ? pct(h.pnl_pct) : '—' }}</td>
             </tr>
           </tbody>
         </table>
@@ -586,8 +684,22 @@ const marginChart = computed(() => {
 .fw-no { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent, #2563eb); color: #fff; font-size: 12px; font-weight: 700; flex-shrink: 0; }
 .fw-no.zt { background: transparent; font-size: 16px; }
 /* emoji 序号（非数字）的板块标头：透明底大字号 */
-.fw-no.lhb-no, .fw-no.dr, .fw-no.wl, .fw-no.cl, .fw-no.risk { background: transparent; font-size: 16px; }
+.fw-no.lhb-no, .fw-no.dr, .fw-no.wl, .fw-no.cl, .fw-no.risk, .fw-no.ab { background: transparent; font-size: 16px; }
 .fw .ai-view { line-height: 1.75; }
+
+/* 异动板块 · 严重异动 */
+.ab-sectors { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }
+.ab-sec { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 3px 9px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-hover, rgba(127,127,127,.06)); }
+.ab-sec-name { font-weight: 600; }
+.ab-sec-cnt { color: var(--text-3); }
+.ab-sec-chg.up { color: #dc2626; }
+.ab-sec-chg.down { color: #16a34a; }
+.ab-scroll { max-height: 460px; overflow-y: auto; overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--border); border-radius: 8px; }
+.ab-scroll .ab-table { margin: 0; }
+.ab-scroll thead th { position: sticky; top: 0; z-index: 1; background: var(--bg-surface); }
+.ab-reason { white-space: nowrap; }
+.ab-tag { display: inline-block; font-size: 10.5px; font-weight: 600; color: #ea580c; background: rgba(234,88,12,.12); padding: 1px 6px; border-radius: 4px; margin-right: 4px; }
+.ab-sector { white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
 
 /* 新增线索：事件 → 受益票 结构化卡 */
 .clues { border-left: 3px solid #0891b2; }
@@ -609,6 +721,14 @@ const marginChart = computed(() => {
 .clue-chip.link:hover { background: rgba(37,99,235,.2); }
 .clue-chip.dim { color: var(--text-3); }
 .clue-source { font-size: 11.5px; margin-left: 2px; }
+.clue-time { font-size: 11.5px; margin-left: 2px; }
+.clue-src { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 9px; margin-left: 2px; }
+.clue-src.src-jiuyan { color: #15803d; background: rgba(22,163,74,.14); }
+.clue-src.src-feishu { color: #1d4ed8; background: rgba(37,99,235,.14); }
+.clue-src.src-cls { color: #b91c1c; background: rgba(220,38,38,.12); }
+.clue-src.src-report { color: #7c3aed; background: rgba(124,58,237,.12); }
+.clue-src.src-research { color: #a16207; background: rgba(202,138,4,.14); }
+.clue-src.src-other { color: var(--text-3); background: var(--bg-hover, rgba(127,127,127,.14)); }
 
 /* 龙虎榜 */
 .lhb-scroll { max-height: 460px; overflow-y: auto; overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--border); border-radius: 8px; }
@@ -624,7 +744,7 @@ const marginChart = computed(() => {
 .rank-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .rank-chip { font-size: 12px; padding: 2px 9px; border-radius: 12px; background: var(--bg-hover, rgba(127,127,127,.1)); }
 .rank-chip .up { margin-left: 4px; }
-.dept-list { display: flex; flex-direction: column; gap: 6px; }
+.dept-list { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .dept-row { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; }
 .dept-name { flex-shrink: 0; max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dept-stocks { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
@@ -644,6 +764,23 @@ const marginChart = computed(() => {
 .dragon-row { display: flex; align-items: baseline; gap: 8px; font-size: 13px; }
 .dragon-tag { flex-shrink: 0; font-size: 11px; font-weight: 600; color: #dc2626; background: rgba(220,38,38,.1); padding: 1px 7px; border-radius: 4px; width: 58px; text-align: center; }
 .dragon-reason { font-size: 12px; }
+
+/* 强势板块 / 强势股票（emoji 序号透明底）*/
+.fw-no.ss { background: transparent; font-size: 16px; }
+.strong-sec-table .sec-name { font-weight: 600; }
+.strong-sec-table .ss-logic { max-width: 340px; font-size: 12px; }
+.score-badge { display: inline-block; min-width: 30px; padding: 1px 7px; border-radius: 10px; font-size: 12px; font-weight: 700; text-align: center; }
+.score-badge.hi { color: #fff; background: #dc2626; }
+.score-badge.mid { color: #fff; background: #f59e0b; }
+.score-badge.lo { color: var(--text-3); background: var(--bg-hover, rgba(127,127,127,.14)); }
+/* 强势股票 tag 配色（覆盖默认红，按资金/动能属性区分）*/
+.dragon-tag.lb { color: #dc2626; background: rgba(220,38,38,.12); }
+.dragon-tag.inst { color: #7c3aed; background: rgba(124,58,237,.12); }
+.dragon-tag.hm { color: #ea580c; background: rgba(234,88,12,.12); }
+.dragon-tag.mom { color: #2563eb; background: rgba(37,99,235,.12); }
+.strong-stock-row .ss-name { flex-shrink: 0; }
+.strong-stock-row .ss-name.link { color: var(--accent, #2563eb); text-decoration: none; }
+.strong-stock-row .ss-name.link:hover { text-decoration: underline; }
 
 /* 自选股风险提示 */
 .risk-list { display: flex; flex-direction: column; gap: 10px; }
@@ -736,5 +873,14 @@ const marginChart = computed(() => {
 .dot.g { background: #16a34a; } .dot.r { background: #dc2626; } .dot.y { background: #d97706; }
 .muted { color: var(--text-3); font-size: 13px; }
 .err { color: #dc2626; }
+@media (max-width: 768px) {
+  .report { padding: 12px; }
+  .card { padding: 12px; }
+  .panel-header { margin-bottom: 8px; }
+  .panel-header h2 { font-size: 13px; }
+  .fw-head { margin-bottom: 8px; }
+  .fw-head h3 { font-size: 14px; }
+  .brief-head { margin-bottom: 6px; }
+}
 @media (max-width: 900px) { .grid, .grid.review { grid-template-columns: 1fr; } }
 </style>

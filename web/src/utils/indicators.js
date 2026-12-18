@@ -124,3 +124,31 @@ export function SAR(bars, step = 0.02, max = 0.2) {
   }
   return out
 }
+
+// 完整交易日分钟轴(HH:MM)：09:30-11:30 + 13:00-15:00，共242个点
+// 用于分时图固定横轴：盘中只画到当前时刻，未到的时刻留空(不拉长曲线)，同花顺口径
+export function fullTradeMinutes() {
+  const out = []
+  const gen = (sh, sm, eh, em) => {
+    let h = sh, m = sm
+    while (h < eh || (h === eh && m <= em)) {
+      out.push((h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m)
+      if (++m >= 60) { m = 0; h++ }
+    }
+  }
+  gen(9, 30, 11, 30)
+  gen(13, 0, 15, 0)
+  return out
+}
+
+// 将按数据点顺序的数组 arr 对齐到完整交易日分钟轴 fullTimes：
+// 有数据的时刻取值，缺失/未到的时刻(停牌段、未来段)填 null。
+// 配合 line 的 connectNulls:false，线在 null 处断开，实现"未到留空、不拉长曲线"。
+export function alignToMinutes(times, arr, fullTimes) {
+  const norm = t => String(t).replace(':', '')
+  const idx = new Map(times.map((t, i) => [norm(t), i]))
+  return fullTimes.map(ft => {
+    const i = idx.get(norm(ft))
+    return i == null ? null : arr[i]
+  })
+}

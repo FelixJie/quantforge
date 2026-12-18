@@ -1,19 +1,21 @@
 <template>
   <div class="admin-view">
 
-    <!-- ── 页头 ─────────────────────────────────────────────────── -->
-    <div class="page-hdr">
-      <div class="page-hdr-left">
-        <h1 class="page-title">管理后台</h1>
-        <span class="page-date">{{ fmtDate(new Date().toISOString()) }}</span>
+    <!-- ── 页头（全站统一双语眉批）──────────────────────────────── -->
+    <div class="qf-page-head">
+      <div>
+        <div class="qf-title">管理后台 <span class="qf-en">Admin Console</span></div>
+        <p class="qf-desc">全站运营视角：用户与活跃、AI 用量与费用、数据源授权与推送链路。仅管理员可见。</p>
       </div>
-      <button class="hdr-refresh" @click="loadAll" :disabled="loading">
-        <svg :class="['ri', { spin: loading }]" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/>
-          <path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/>
-        </svg>
-        {{ loading ? '加载中…' : '刷新' }}
-      </button>
+      <div class="qf-actions">
+        <button class="hdr-refresh" @click="loadAll" :disabled="loading">
+          <svg :class="['ri', { spin: loading }]" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/>
+            <path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/>
+          </svg>
+          {{ loading ? '加载中…' : '刷新' }}
+        </button>
+      </div>
     </div>
 
     <!-- ── 顶部指标卡片 ────────────────────────────────────────── -->
@@ -56,7 +58,7 @@
               <span v-for="u in onlineUsers.slice(0,4)" :key="u.username" class="online-pip">{{ u.username }}</span>
               <span v-if="onlineUsers.length > 4" class="mc-sub">+{{ onlineUsers.length - 4 }}</span>
             </template>
-            <span v-else>暂无在线用户</span>
+            <span v-else>暂无在线 · 今日活跃 {{ overview.dau ?? 0 }} 人</span>
           </div>
         </div>
       </div>
@@ -121,10 +123,22 @@
       </div>
     </div>
 
-    <!-- ── Tab 导航 ───────────────────────────────────────────── -->
+    <!-- ── 分类导航（两级：分组 → 该组下的页签）─────────────────── -->
+    <div class="grp-nav">
+      <div class="grp-nav-scroll">
+        <div class="qf-seg">
+          <button v-for="g in visibleGroups" :key="g.key"
+                  :class="['qf-seg-item', { active: activeGroup === g.key }]"
+                  @click="selectGroup(g.key)">
+            <span class="grp-ico">{{ g.icon }}</span>{{ g.label }}
+            <span v-if="g.key === 'user' && onlineUsers.length" class="grp-dot"></span>
+          </button>
+        </div>
+      </div>
+    </div>
     <div class="tab-nav">
       <div class="tab-nav-scroll">
-        <button v-for="t in tabs" :key="t.key"
+        <button v-for="t in groupTabs" :key="t.key"
                 :class="['tab-btn', { active: tab === t.key }]"
                 @click="tab = t.key">
           {{ t.label }}
@@ -263,7 +277,7 @@
             <button :class="['pill', { active: userFilter==='online' }]" @click="userFilter='online'">
               <span class="pill-dot"></span>在线 {{ onlineUsers.length }}
             </button>
-            <button :class="['pill', { active: userFilter==='today' }]" @click="userFilter='today'">今日活跃</button>
+            <button :class="['pill', { active: userFilter==='today' }]" @click="userFilter='today'">今日活跃 {{ todayCount }}</button>
           </div>
           <span class="toolbar-count">显示 {{ displayUsers.length }} / {{ users.length }}</span>
         </div>
@@ -274,13 +288,13 @@
                 <th :class="thCls('username')" @click="sortUsers('username')">账号{{ sortInd('username') }}</th>
                 <th>角色</th>
                 <th :class="thCls('last_seen')" @click="sortUsers('last_seen')">在线状态{{ sortInd('last_seen') }}</th>
-                <th :class="thCls('days_30',true)" @click="sortUsers('days_30')">活跃天(30d){{ sortInd('days_30') }}</th>
+                <th :class="[...thCls('days_30',true), 'hide-mobile']" @click="sortUsers('days_30')">活跃天(30d){{ sortInd('days_30') }}</th>
                 <th :class="thCls('watchlist',true)" @click="sortUsers('watchlist')">自选股{{ sortInd('watchlist') }}</th>
                 <th :class="thCls('calls',true)" @click="sortUsers('calls')">调用{{ sortInd('calls') }}</th>
-                <th class="r">入 token</th>
-                <th class="r">出 token</th>
-                <th :class="thCls('cost',true)" @click="sortUsers('cost')">费用{{ sortInd('cost') }}</th>
-                <th :class="thCls('created')" @click="sortUsers('created')">注册{{ sortInd('created') }}</th>
+                <th class="r hide-mobile">入 token</th>
+                <th class="r hide-mobile">出 token</th>
+                <th :class="[...thCls('cost',true), 'hide-mobile']" @click="sortUsers('cost')">费用{{ sortInd('cost') }}</th>
+                <th :class="[...thCls('created'), 'hide-mobile']" @click="sortUsers('created')">注册{{ sortInd('created') }}</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -291,7 +305,7 @@
                     <span v-if="isOnline(u.username)" class="live-dot"></span>
                     <span class="bold">{{ u.username }}</span>
                   </div>
-                  <div class="user-email">{{ u.email || '' }}</div>
+                  <div class="user-email">{{ u.phone || u.email || '' }}</div>
                 </td>
                 <td>
                   <span v-if="u.is_super" class="badge super">超管</span>
@@ -299,17 +313,17 @@
                   <span v-else class="badge">普通</span>
                 </td>
                 <td>
-                  <span v-if="isOnline(u.username)" class="status-online">● 在线中</span>
-                  <span v-else-if="u.activity?.active_today" class="status-today">今日活跃</span>
+                  <span v-if="isOnline(u.username)" class="status-online" :title="'最近心跳 ' + fmtTime(u.activity?.last_seen)">● 在线中{{ onlineDurText(u.username) }}</span>
+                  <span v-else-if="u.activity?.active_today" class="status-today">今日活跃<span class="today-time">{{ fmtHM(u.activity?.today_last_seen || u.activity?.last_seen) }}</span></span>
                   <span v-else class="muted mono text-xs">{{ fmtTime(u.activity?.last_seen) || '—' }}</span>
                 </td>
-                <td class="r">{{ u.activity?.days_30 || 0 }}</td>
+                <td class="r hide-mobile">{{ u.activity?.days_30 || 0 }}</td>
                 <td class="r">{{ u.watchlist_count }}</td>
                 <td class="r">{{ u.tokens.calls }}</td>
-                <td class="r">{{ fmtK(u.tokens.input_tokens) }}</td>
-                <td class="r">{{ fmtK(u.tokens.output_tokens) }}</td>
-                <td class="r">{{ fmtUsd(u.tokens.cost_usd) }}</td>
-                <td class="muted text-xs">{{ fmtDate(u.created_at) }}</td>
+                <td class="r hide-mobile">{{ fmtK(u.tokens.input_tokens) }}</td>
+                <td class="r hide-mobile">{{ fmtK(u.tokens.output_tokens) }}</td>
+                <td class="r hide-mobile">{{ fmtUsd(u.tokens.cost_usd) }}</td>
+                <td class="muted text-xs hide-mobile">{{ fmtDate(u.created_at) }}</td>
                 <td class="row-actions">
                   <button class="act-btn" @click="openWatchlist(u)">自选</button>
                   <button class="act-btn" @click="openUserChats(u)">对话</button>
@@ -502,19 +516,57 @@
       <div class="card">
         <div class="card-head">
           <span class="card-title">每日定时清单</span>
-          <span class="card-meta">{{ rsDailyKeywords.length }} 个 · 每天到点按顺序连跑</span>
+          <span class="card-meta">共 {{ rsDailyKeywords.length }} 个 · 每天 {{ String(rsDailyStartHour).padStart(2,'0') }}:00 起按顺序连跑</span>
         </div>
+
+        <!-- 今日进度条 + 状态汇总 -->
+        <div v-if="rsDailyKeywords.length" class="daily-prog">
+          <div class="daily-prog-bar">
+            <div class="dp-seg done"    :style="{ width: dailyPct('done') }"></div>
+            <div class="dp-seg running" :style="{ width: dailyPct('running') }"></div>
+            <div class="dp-seg queued"  :style="{ width: dailyPct('queued') }"></div>
+            <div class="dp-seg failed"  :style="{ width: dailyPct('failed') }"></div>
+          </div>
+          <div class="daily-prog-stats">
+            <span class="dp-stat done">今日已跑 {{ rsDailyToday.done }}</span>
+            <span v-if="rsDailyToday.running" class="dp-stat running">运行中 {{ rsDailyToday.running }}</span>
+            <span v-if="rsDailyToday.queued" class="dp-stat queued">排队中 {{ rsDailyToday.queued }}</span>
+            <span class="dp-stat pending">待跑 {{ rsDailyToday.pending }}</span>
+            <span v-if="rsDailyToday.failed" class="dp-stat failed">失败 {{ rsDailyToday.failed }}</span>
+          </div>
+        </div>
+
         <p class="hint-text">
           <b>默认纳入全部已生成报告</b>，新报告自动加入、按更新时间倒序逐个重跑；可手动新增额外关键词，或把不想每日跑的移出。
+          每天 {{ String(rsDailyStartHour).padStart(2,'0') }}:00 起整批进入下方<b>与手动触发同一条「等待队列」</b>，按并发上限依次抽跑——和你手动加的混排，可在队列里调序/置顶/移出。
           <span v-if="rsExcludedCount">当前已移除 <b>{{ rsExcludedCount }}</b> 个。</span>
         </p>
+        <!-- 筛选 + 搜索：关键词多了按状态聚焦、按名字定位，不再一屏铺满 -->
+        <div v-if="rsDailyKeywords.length" class="daily-toolbar">
+          <div class="daily-filters">
+            <button v-for="o in dailyFilterOpts" :key="o.key"
+                    class="df-chip" :class="[{ on: rsDailyFilter === o.key }, o.key]"
+                    @click="setDailyFilter(o.key)">
+              {{ o.label }}<span class="df-cnt">{{ rsDailyCounts[o.key] || 0 }}</span>
+            </button>
+          </div>
+          <input v-model="rsDailySearch" class="form-input df-search" placeholder="搜索关键词…" />
+        </div>
         <div class="tag-list">
-          <span v-for="k in rsDailyKeywords" :key="k.slug" class="kw-tag" :class="{ manual: k.manual }"
-                :title="k.manual ? '手动新增' : '来自已生成报告'">
+          <span v-for="k in rsDailyVisible" :key="k.slug" class="kw-tag" :class="['st-'+(k.status||'pending'), { manual: k.manual }]"
+                :title="dailyTagTitle(k)">
+            <span class="kw-dot"></span>
             {{ k.keyword }}
             <button class="kw-x" @click="removeDailyKeyword(k)" title="移出每日定时">×</button>
           </span>
           <span v-if="!rsDailyKeywords.length" class="muted">暂无（生成一份报告后会自动纳入）</span>
+          <span v-else-if="!rsDailyVisible.length" class="muted">没有符合「{{ dailyFilterLabel }}」的关键词{{ rsDailySearch ? '· 试试清空搜索' : '' }}</span>
+        </div>
+        <div v-if="rsDailyFolded || (rsDailyExpanded && rsDailyFiltered.length > rsDailyFoldN)" class="daily-more">
+          <button v-if="rsDailyFolded" class="btn-ghost sm" @click="rsDailyExpanded = true">
+            展开剩余 {{ rsDailyFiltered.length - rsDailyVisible.length }} 个（共 {{ rsDailyFiltered.length }}）
+          </button>
+          <button v-else class="btn-ghost sm" @click="rsDailyExpanded = false">收起</button>
         </div>
         <div class="form-row slim">
           <input v-model="rsNewDaily" class="form-input" placeholder="新增每日关键词（尚无报告也可加）"
@@ -559,13 +611,13 @@
         </div>
       </div>
 
-      <!-- 等待队列：手动触发超并发的排队项，跑完一个自动顶上 -->
+      <!-- 等待队列：每日定时 + 手动触发的排队项共用，跑完一个自动顶上 -->
       <div v-if="rsQueue.length" class="card">
-        <div class="card-head"><span class="card-title">等待队列</span><span class="card-meta">{{ rsQueue.length }} 个排队中 · 有空闲名额自动开始</span></div>
+        <div class="card-head"><span class="card-title">等待队列</span><span class="card-meta">{{ rsQueue.length }} 个排队中 · 每日定时与手动触发共用 · 有空闲名额自动开始</span></div>
         <div class="queue-list">
           <div v-for="(q, i) in rsQueue" :key="q.slug" class="queue-row">
             <span class="queue-pos">{{ q.position }}</span>
-            <span class="queue-kw">{{ q.keyword }}<small v-if="q.keywords && q.keywords.length > 1" class="queue-kws"> · {{ q.keywords.join('、') }}</small></span>
+            <span class="queue-kw">{{ q.keyword }}<span v-if="isDailyKeyword(q.slug)" class="daily-badge">每日</span><small v-if="q.keywords && q.keywords.length > 1" class="queue-kws"> · {{ q.keywords.join('、') }}</small></span>
             <span class="queue-meta muted">{{ fmtTime(q.enqueued_at) }} 加入</span>
             <div class="queue-acts">
               <button class="ord-btn" title="置顶" :disabled="i === 0" @click="moveResearch(q, 'top')">⇧</button>
@@ -584,7 +636,7 @@
           <span class="card-meta">{{ rsReports.length }} 份</span>
         </div>
         <table class="tbl compact" style="margin-top:8px">
-          <thead><tr><th>关键词</th><th class="r">研报篇数</th><th>摘要</th><th>生成时间</th><th></th></tr></thead>
+          <thead><tr><th>关键词</th><th class="r">研报篇数</th><th>摘要</th><th>最新更新时间</th><th></th></tr></thead>
           <tbody>
             <tr v-for="r in rsReports" :key="r.slug" :class="{ 'row-err': r.status==='error' }">
               <td class="bold">{{ r.display_name||r.keyword }}
@@ -597,9 +649,10 @@
                 <span v-if="r.status==='error'" class="err-text" :title="r.error">{{ r.error||'未知错误' }}</span>
                 <span v-else>{{ r.summary||'—' }}</span>
               </td>
-              <td class="muted mono text-xs">{{ fmtTime(r.created_at) }}</td>
+              <td class="muted mono text-xs">{{ fmtTime(r.updated_at || r.created_at) }}</td>
               <td class="row-actions">
                 <button v-if="r.status!=='error'" class="act-btn" @click="viewReport(r)">查看</button>
+                <button v-if="r.status!=='error'" class="act-btn" @click="rerunResearch(r)" title="用原关键词重新检索精读，覆盖现有报告">重跑</button>
                 <button v-else class="act-btn" @click="retryReport(r)">重试</button>
                 <button class="act-btn" :class="{ on: isDailyKeyword(r.slug) }" @click="toggleDailyForReport(r)"
                         :title="isDailyKeyword(r.slug) ? '已纳入每日定时，点此移出' : '加入每日定时'">
@@ -655,81 +708,325 @@
     <div v-if="tab === 'feishu'" class="content-area">
       <div class="card">
         <div class="card-head">
-          <span class="card-title">飞书群消息授权</span>
-          <div class="fc-status-badge" :class="feishuStatus.authed && !feishuStatus.uat_expired ? 'ok' : 'warn'">
+          <span class="card-title">飞书群消息授权（多应用）</span>
+          <div class="fc-status-badge" :class="feishuStatus.authed ? 'ok' : 'warn'">
             <span class="fc-dot"></span>
-            {{ feishuStatus.authed && !feishuStatus.uat_expired ? '已授权' : feishuStatus.authed ? 'Token 已过期' : '未授权' }}
-            <span v-if="feishuStatus.user_name" class="muted"> · {{ feishuStatus.user_name }}</span>
+            {{ feishuStatus.authed ? '有应用已授权' : '未授权' }}
           </div>
         </div>
-        <!-- 授权模式切换 -->
-        <div class="seg-row" style="margin-bottom:12px">
-          <button class="seg-btn" :class="{ active: feishuStatus.auth_mode !== 'user' }"
-                  @click="setFeishuMode('tenant')" :disabled="feishuModeBusy">应用身份（自动授权）</button>
-          <button class="seg-btn" :class="{ active: feishuStatus.auth_mode === 'user' }"
-                  @click="setFeishuMode('user')" :disabled="feishuModeBusy">用户 OAuth 授权</button>
-        </div>
 
-        <!-- 应用身份：全自动，无需点授权 -->
-        <template v-if="feishuStatus.auth_mode !== 'user'">
-          <p class="hint-text">应用身份自动授权已开启：以机器人（App）身份直接读取它所在群的消息，<strong>无需任何点击授权</strong>，后台每 30 分钟自动增量抓取。请确保机器人已被拉进目标群并具备消息读取权限。</p>
-          <div class="fc-layout">
-            <div class="fc-steps" style="flex:1">
-              <div class="btn-row">
-                <button class="btn-ghost" @click="refreshFeishu" :disabled="feishuRefreshing">
-                  {{ feishuRefreshing ? '抓取中…' : '立即抓取' }}
-                </button>
-              </div>
-              <p v-if="feishuMsg" :class="['form-msg', feishuMsgType]" style="margin-top:12px">{{ feishuMsg }}</p>
-            </div>
+        <!-- 全局状态 -->
+        <div class="fc-info-box" style="margin-bottom:14px">
+          <div class="info-row">
+            <span class="info-label">消息总数</span>
+            <span class="info-val">{{ feishuStatus.count?.toLocaleString() ?? '—' }}</span>
           </div>
-        </template>
-
-        <!-- 用户 OAuth：保留作兜底（机器人不在群、读不到时可切回） -->
-        <template v-else>
-          <p class="hint-text">用你的飞书账号 OAuth 授权，系统将自动拉取你所在全部群的消息（每 30 分钟增量一次）。</p>
-          <div class="fc-layout">
-            <div class="fc-steps" style="flex:1">
-              <div class="step-list" style="margin-bottom:16px">
-                <p class="step">1. 点「去飞书授权」，在新窗口完成授权</p>
-                <p class="step">2. 授权后飞书跳回本站，此页面刷新即可</p>
-                <p class="step">3. 后台每 30 分钟自动增量抓取群消息</p>
-              </div>
-              <div class="btn-row">
-                <button class="btn-primary" @click="openFeishuAuth" :disabled="feishuAuthLoading">
-                  {{ feishuAuthLoading ? '获取中…' : '去飞书授权' }}
-                </button>
-                <button class="btn-ghost" @click="refreshFeishu" :disabled="feishuRefreshing"
-                        v-if="feishuStatus.authed">
-                  {{ feishuRefreshing ? '抓取中…' : '立即抓取' }}
-                </button>
-              </div>
-              <p v-if="feishuMsg" :class="['form-msg', feishuMsgType]" style="margin-top:12px">{{ feishuMsg }}</p>
-            </div>
+          <div class="info-row">
+            <span class="info-label">应用数</span>
+            <span class="info-val">{{ feishuApps.length }}</span>
           </div>
-        </template>
-        <div class="fc-layout">
-
-          <!-- 状态卡 -->
-          <div class="fc-info-box" v-if="feishuStatus.authed">
-            <div class="info-row">
-              <span class="info-label">消息总数</span>
-              <span class="info-val">{{ feishuStatus.count?.toLocaleString() ?? '—' }}</span>
-            </div>
-            <div class="info-row">
-              <span class="info-label">群数量</span>
-              <span class="info-val">{{ feishuStatus.last_run?.chats ?? '—' }}</span>
-            </div>
-            <div class="info-row">
-              <span class="info-label">上次抓取</span>
-              <span class="info-val">{{ feishuStatus.last_fetch ? fmtTime(feishuStatus.last_fetch) : '—' }}</span>
-            </div>
-            <div class="info-row" v-if="feishuStatus.last_run?.error">
-              <span class="info-label">上次错误</span>
-              <span class="info-val warn-text">{{ feishuStatus.last_run.error }}</span>
-            </div>
+          <div class="info-row">
+            <span class="info-label">上次抓取</span>
+            <span class="info-val">{{ feishuStatus.last_fetch ? fmtTime(feishuStatus.last_fetch) : '—' }}</span>
+          </div>
+          <div class="info-row" v-if="feishuStatus.last_run?.error">
+            <span class="info-label">上次错误</span>
+            <span class="info-val warn-text">{{ feishuStatus.last_run.error }}</span>
           </div>
         </div>
+
+        <div class="btn-row" style="margin-bottom:12px">
+          <button class="btn-ghost" @click="refreshFeishu" :disabled="feishuRefreshing">
+            {{ feishuRefreshing ? '抓取中…' : '立即抓取全部' }}
+          </button>
+          <button class="btn-primary" @click="startAddFeishuApp">+ 添加飞书应用</button>
+        </div>
+        <p v-if="feishuMsg" :class="['form-msg', feishuMsgType]">{{ feishuMsg }}</p>
+
+        <!-- 新建表单 -->
+        <div v-if="feishuAdding" class="feishu-app-card">
+          <div class="card-title" style="font-size:14px;margin-bottom:8px">新建飞书应用</div>
+          <div class="cred-row"><label class="cred-label">名称</label>
+            <input v-model="feishuAddForm.name" class="cred-input" placeholder="如：主账号 / 研究群应用" /></div>
+          <div class="cred-row"><label class="cred-label">App ID</label>
+            <input v-model="feishuAddForm.app_id" class="cred-input" placeholder="cli_xxxxxxxxxxxx" autocomplete="off" spellcheck="false" /></div>
+          <div class="cred-row"><label class="cred-label">App Secret</label>
+            <input v-model="feishuAddForm.app_secret" class="cred-input" type="password" placeholder="粘贴 App Secret" autocomplete="off" spellcheck="false" /></div>
+          <div class="cred-row"><label class="cred-label">重定向 URI</label>
+            <input v-model="feishuAddForm.redirect_uri" class="cred-input" placeholder="留空用默认" /></div>
+          <div class="cred-row"><label class="cred-label">授权模式</label>
+            <div class="seg-row">
+              <button class="seg-btn" :class="{active: feishuAddForm.auth_mode!=='user'}" @click="feishuAddForm.auth_mode='tenant'">应用身份（自动）</button>
+              <button class="seg-btn" :class="{active: feishuAddForm.auth_mode==='user'}" @click="feishuAddForm.auth_mode='user'">用户 OAuth</button>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button class="btn-primary" @click="submitAddFeishuApp" :disabled="feishuAppBusy">{{ feishuAppBusy ? '保存中…' : '创建' }}</button>
+            <button class="btn-ghost" @click="feishuAdding=false">取消</button>
+          </div>
+        </div>
+
+        <!-- 空状态 -->
+        <div v-if="!feishuApps.length && !feishuAdding" class="feishu-alert">
+          <strong>尚未配置飞书应用</strong>。点「+ 添加飞书应用」填入飞书开放平台应用的 App ID / App Secret；可配置多个应用，各自独立授权、合并抓取。
+        </div>
+
+        <!-- 应用列表 -->
+        <div v-for="app in feishuApps" :key="app.id" class="feishu-app-card">
+          <div class="feishu-app-head">
+            <div>
+              <span class="card-title" style="font-size:14px">{{ app.name || app.app_id || '未命名' }}</span>
+              <span class="muted" style="margin-left:8px">{{ app.auth_mode === 'user' ? '用户OAuth' : '应用身份' }}</span>
+              <span v-if="!app.enabled" class="muted"> · 已禁用</span>
+            </div>
+            <div class="fc-status-badge" :class="appBadge(app)">
+              <span class="fc-dot"></span>{{ appStatusText(app) }}
+              <span v-if="app.user_name" class="muted"> · {{ app.user_name }}</span>
+            </div>
+          </div>
+          <div class="app-id-line muted">App ID: {{ app.app_id || '—' }} · 重定向: {{ app.redirect_uri || '默认' }}</div>
+
+          <div class="btn-row" style="margin-top:10px">
+            <button v-if="app.auth_mode==='user'" class="btn-primary" @click="openFeishuAuth(app)" :disabled="feishuAuthLoading===app.id">
+              {{ feishuAuthLoading===app.id ? '获取中…' : '去授权' }}
+            </button>
+            <button class="btn-ghost" @click="crawlFeishuApp(app)" :disabled="feishuRefreshingApp===app.id">
+              {{ feishuRefreshingApp===app.id ? '抓取中…' : '立即抓取' }}
+            </button>
+            <button class="btn-ghost" @click="toggleFeishuApp(app)">{{ app.enabled ? '禁用' : '启用' }}</button>
+            <button class="btn-ghost" @click="toggleEditFeishuApp(app)">{{ feishuEditing===app.id ? '收起' : '编辑' }}</button>
+            <button class="btn-ghost danger" @click="deleteFeishuApp(app)">删除</button>
+          </div>
+
+          <div v-if="feishuEditing===app.id" class="feishu-edit-form">
+            <div class="cred-row"><label class="cred-label">名称</label>
+              <input v-model="feishuEditForm.name" class="cred-input" /></div>
+            <div class="cred-row"><label class="cred-label">App ID</label>
+              <input v-model="feishuEditForm.app_id" class="cred-input" autocomplete="off" spellcheck="false" /></div>
+            <div class="cred-row"><label class="cred-label">App Secret</label>
+              <input v-model="feishuEditForm.app_secret" class="cred-input" type="password"
+                     :placeholder="app.app_secret_set ? '已配置（留空不改）' : '粘贴 App Secret'" autocomplete="off" spellcheck="false" /></div>
+            <div class="cred-row"><label class="cred-label">重定向 URI</label>
+              <input v-model="feishuEditForm.redirect_uri" class="cred-input" placeholder="留空用默认" /></div>
+            <div class="cred-row"><label class="cred-label">授权模式</label>
+              <div class="seg-row">
+                <button class="seg-btn" :class="{active: feishuEditForm.auth_mode!=='user'}" @click="feishuEditForm.auth_mode='tenant'">应用身份</button>
+                <button class="seg-btn" :class="{active: feishuEditForm.auth_mode==='user'}" @click="feishuEditForm.auth_mode='user'">用户 OAuth</button>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button class="btn-primary" @click="saveFeishuApp(app)" :disabled="feishuAppBusy">保存</button>
+            </div>
+            <p v-if="feishuAppMsg && feishuEditing===app.id" :class="['form-msg', feishuAppMsgType]">{{ feishuAppMsg }}</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 飞书来源群管理（勾选的群作为聚合推送的消息来源） -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">飞书来源群（{{ (qpStatus.source_chats || []).length }} 个）</span>
+          <button class="btn-ghost" @click="loadPushChats" :disabled="pushChatsLoading">↻ 刷新群列表</button>
+        </div>
+        <p class="muted" style="font-size:12px;margin:0 0 10px">
+          勾选的群有新消息即转发到聚合推送的目标群（60 秒内）；emoji 是转发时的彩色来源标注，可留空。目标群不可同时作为来源群（防回环）。群列表来自本页的抓取缓存——列表里没有的群先在上方「立即抓取」再回来刷新。
+        </p>
+        <div v-if="pushChatRows.length" class="push-list">
+          <label v-for="c in pushChatRows" :key="c.chat_id" class="push-item" :class="{ on: c.checked }">
+            <input type="checkbox" :checked="c.checked" @change="toggleSourceChat(c, $event.target.checked)" />
+            <span class="push-item-name">{{ c.name || c.chat_id }}</span>
+            <input v-if="c.checked" class="cred-input" style="width:52px;flex:none;text-align:center"
+                   :value="c.emoji" placeholder="🟠" @click.stop @change="setSourceEmoji(c, $event.target.value)" />
+            <span class="muted">{{ c.chat_id }}</span>
+          </label>
+        </div>
+        <div v-else class="feishu-alert">还没有群列表——先在上方授权应用并「立即抓取」，再回来刷新。</div>
+      </div>
+    </div>
+
+    <!-- ══════════ QQ 群登录（NapCat 扫码 / 监控群）══════════ -->
+    <div v-if="tab === 'qq'" class="content-area">
+      <!-- ① 登录状态 / 扫码 -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">QQ 登录（NapCat）</span>
+          <button class="btn-ghost" @click="loadQqStatus" :disabled="qqLoading">↻ 刷新</button>
+        </div>
+        <div class="fc-info-box" style="margin-bottom:14px">
+          <div class="info-row">
+            <span class="info-label">登录状态</span>
+            <span class="info-val">
+              <template v-if="qqStatus.napcat_alive">✅ 在线：{{ qqStatus.login_nickname || '已登录' }}<span class="muted">（{{ qqStatus.login_user_id }}）</span></template>
+              <template v-else>🔴 离线 —— QQ 会话失效，需手机 QQ 扫码重新登录</template>
+            </span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">已收消息</span>
+            <span class="info-val">{{ (qqStatus.message_count || 0).toLocaleString() }} 条；待 OCR {{ qqStatus.pending_ocr || 0 }} 条</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">最近事件</span>
+            <span class="info-val">{{ fmtPushTs(qqStatus.last_event_ts) }}</span>
+          </div>
+        </div>
+        <div v-if="!qqStatus.napcat_alive">
+          <p class="muted" style="font-size:12px;margin:0 0 8px">NapCat 正在等扫码——二维码约 2 分钟自动轮换，扫不了就点「刷新二维码」重拉最新的：</p>
+          <div class="qq-qr-box">
+            <img v-if="qqQrUrl" :src="qqQrUrl" alt="QQ 登录二维码" />
+            <span v-else class="muted" style="padding:40px">{{ qqQrHint }}</span>
+          </div>
+          <div class="btn-row" style="margin-top:8px">
+            <button class="btn-ghost" @click="loadQqQr" :disabled="qqQrLoading">{{ qqQrLoading ? '拉取中…' : '↻ 刷新二维码' }}</button>
+          </div>
+        </div>
+        <div v-else class="feishu-alert">已在线，群消息会自动经 webhook 入库并转发到聚合推送的目标群。</div>
+        <p v-if="qqMsg" :class="['form-msg', qqMsgType]">{{ qqMsg }}</p>
+      </div>
+
+      <!-- ② 监控群管理 -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">监控群（{{ qqGroupRows.filter(g => g.monitored).length }}/{{ qqGroupRows.length }}）</span>
+        </div>
+        <p class="muted" style="font-size:12px;margin:0 0 10px">
+          勾选的 QQ 群收到消息即入库转发，标注 🔴；「回填」补拉该群最近历史消息（QQ 在线时可用）。离线时也可勾选历史见过的群，登录后立即生效。
+        </p>
+        <div v-if="qqGroupRows.length" class="push-list">
+          <label v-for="g in qqGroupRows" :key="g.group_id" class="push-item" :class="{ on: g.monitored }">
+            <input type="checkbox" :checked="g.monitored" @change="toggleQqGroup(g, $event.target.checked)" />
+            <span class="push-item-name">{{ g.group_name || g.group_id }}</span>
+            <span class="muted">{{ g.group_id }}</span>
+            <button v-if="g.monitored && qqStatus.napcat_alive" class="btn-ghost" style="flex:none"
+                    :disabled="qqBfLoading[g.group_id]" @click.prevent="backfillQqGroup(g)">
+              {{ qqBfLoading[g.group_id] ? '回填中…' : '回填' }}
+            </button>
+          </label>
+        </div>
+        <div v-else class="feishu-alert">还没有见过任何 QQ 群——QQ 在线后点上方「刷新」即可。</div>
+      </div>
+    </div>
+
+    <!-- ══════════ 聚合推送（公众号新增 → 飞书目标群）══════════ -->
+    <div v-if="tab === 'push'" class="content-area">
+      <!-- ① 状态卡 -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">公众号 → 飞书群转发状态</span>
+          <div class="fc-status-badge" :class="qpStatus.enabled ? 'ok' : 'warn'">
+            <span class="fc-dot"></span>
+            {{ qpStatus.enabled ? '转发中' : '已暂停' }}
+          </div>
+        </div>
+        <div class="fc-info-box" style="margin-bottom:14px">
+          <div class="info-row">
+            <span class="info-label">目标群</span>
+            <span class="info-val">{{ qpStatus.target_name || qpStatus.target_chat || '未配置' }}<span v-if="qpStatus.target_name" class="muted">（{{ qpStatus.target_chat }}）</span></span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">总结群</span>
+            <span class="info-val">{{ qpStatus.target_name_summary || qpStatus.target_chat_summary || '未配置（跟随上方目标群）' }}<span v-if="qpStatus.target_name_summary" class="muted">（{{ qpStatus.target_chat_summary }}）</span></span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">发送应用</span>
+            <span class="info-val">{{ qpStatus.send_app ? qpStatus.send_app.name : '未配置（去「飞书授权」tab 添加应用）' }}</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">已转「Henry」</span>
+            <span class="info-val">{{ (qpStatus.count_henry || 0).toLocaleString() }} 帖</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">已转飞书群</span>
+            <span class="info-val">{{ (qpStatus.count_feishu || 0).toLocaleString() }} 条
+              <span class="muted">（{{ (qpStatus.source_chats || []).map(c => c.name).join(' / ') || '未配置' }}）</span>
+            </span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">已转 QQ 群</span>
+            <span class="info-val">{{ (qpStatus.count_qq || 0).toLocaleString() }} 条</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">待转发</span>
+            <span class="info-val">{{ qpStatus.pending_feishu || 0 }} 条（飞书来源）</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">Henry 帖水位</span>
+            <span class="info-val">{{ qpStatus.fenchuan_max_id || '未初始化' }}</span>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button class="btn-ghost" @click="loadPushStatus">↻ 刷新状态</button>
+          <label class="push-switch"><input type="checkbox" :checked="qpStatus.enabled"
+                 @change="savePushConfig({ enabled: $event.target.checked })" /> 启用转发</label>
+        </div>
+        <p v-if="qpMsg" :class="['form-msg', qpMsgType]">{{ qpMsg }}</p>
+      </div>
+
+      <!-- ② 目标群 / 发送应用与链路测试 -->
+      <div class="card">
+        <div class="card-head"><span class="card-title">目标群 / 发送应用与链路测试</span></div>
+        <div class="cred-row">
+          <label class="cred-label">目标飞书群</label>
+          <select v-model="pushTargetInput" class="cred-input" @change="savePushTarget">
+            <option value="">— 选择群（列表来自飞书授权页抓取缓存） —</option>
+            <option v-for="c in pushChats" :key="c.chat_id" :value="c.chat_id">{{ c.name || c.chat_id }}</option>
+          </select>
+        </div>
+        <div class="cred-row">
+          <label class="cred-label">或手填 chat_id</label>
+          <input v-model="pushTargetManual" class="cred-input" placeholder="oc_ 开头；下拉没有时填这里" @keyup.enter="savePushTarget" />
+          <button class="btn-ghost" :disabled="qpSaving" @click="savePushTarget">保存</button>
+        </div>
+        <div class="cred-row">
+          <label class="cred-label">总结群</label>
+          <select v-model="pushSummaryInput" class="cred-input" @change="savePushSummaryTarget">
+            <option value="">— 每日汇总/AI信号 发到这个群（不选=跟随目标群） —</option>
+            <option v-for="c in pushChats" :key="c.chat_id" :value="c.chat_id">{{ c.name || c.chat_id }}</option>
+          </select>
+        </div>
+        <div class="cred-row">
+          <label class="cred-label">或手填 chat_id</label>
+          <input v-model="pushSummaryManual" class="cred-input" placeholder="oc_ 开头；留空=跟随目标群" @keyup.enter="savePushSummaryTarget" />
+          <button class="btn-ghost" :disabled="qpSaving" @click="savePushSummaryTarget">保存</button>
+        </div>
+        <div class="cred-row">
+          <label class="cred-label">发送应用</label>
+          <select v-model="pushSendAppInput" class="cred-input" @change="savePushConfig({ send_app: pushSendAppInput })">
+            <option value="">自动（第一个可用应用）</option>
+            <option v-for="a in feishuApps" :key="a.id" :value="a.id">{{ a.name || a.app_id }}{{ a.enabled ? '' : '（已禁用）' }}</option>
+          </select>
+        </div>
+        <div class="btn-row" style="margin-top:10px">
+          <button class="btn-ghost" :disabled="qpTesting" @click="sendPushTest()">
+            {{ qpTesting ? '发送中…' : '发测试消息' }}
+          </button>
+          <button class="btn-ghost" :disabled="qpTesting" @click="sendPushTest(true)">
+            {{ qpTesting ? '发送中…' : '发测试消息（总结群）' }}
+          </button>
+        </div>
+        <div class="step-list" style="margin-top:10px">
+          <p class="step">1. 飞书后台给发送应用开 <b>im:message:send_as_bot</b>（发消息）+ <b>im:resource</b>（传图）权限并<b>发布版本</b>，再把机器人拉进目标群（报 230002 就是没拉群）</p>
+          <p class="step">2. 「Henry」tab：纷传圈子新帖自动转发（快照超 90 秒未更新会主动加速抓取），标注<b>【Henry】</b></p>
+          <p class="step">3. 飞书来源群（「飞书授权」tab 勾选，含六野会）：新消息自动转发（含图须等 OCR 回填完；图片随消息转发，视频只发扒出的文字），标注<b>【群名】</b></p>
+          <p class="step">4. QQ 来源群（「QQ群登录」tab 扫码登录后勾选监控群）：入库消息自动转发，标注<b>🔴</b></p>
+          <p class="step">5. 文+图合并为一条飞书 post 富文本（超长正文自动拆「(续)」）；机器人身份发送，与读取授权互不影响</p>
+          <p class="step">6. 目标群自身的消息永不回转（防机器人自己发的推送被收回再转发的死循环）</p>
+        </div>
+      </div>
+
+      <!-- ④ 最近转发列表 -->
+      <div class="card">
+        <div class="card-head"><span class="card-title">最近转发（{{ (qpStatus.log || []).length }}）</span></div>
+        <div v-if="(qpStatus.log || []).length" class="push-list">
+          <div v-for="(l, i) in qpStatus.log" :key="i" class="push-item">
+            <span class="fc-status-badge" :class="l.ok ? 'ok' : 'warn'" style="flex:none">
+              <span class="fc-dot"></span>{{ l.ok ? '成功' : '失败' }}
+            </span>
+            <span class="push-item-name" style="flex:none">【{{ l.source }}】</span>
+            <span class="muted" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ l.summary }}</span>
+            <span class="muted" style="flex:none">{{ fmtPushTs(l.ts) }}</span>
+          </div>
+        </div>
+        <div v-else class="feishu-alert">还没有转发记录——启用后等新消息/新帖，或点上面的「发测试消息」。</div>
       </div>
     </div>
 
@@ -869,13 +1166,15 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import axios from 'axios'
 import { fmtK, fmtDate, fmtTime, fmtUsd, sparkline } from '../utils/adminFormat'
 import { useResearch } from '../composables/useResearch'
+import { useDialog } from '../composables/useDialog'
 import { useAiPicks } from '../composables/useAiPicks'
 import { useFenchuan } from '../composables/useFenchuan'
+import { usePush } from '../composables/usePush'
 import { useAuthStore } from '../stores/auth'
 import LlmStatsView from './LlmStatsView.vue'
 
@@ -887,22 +1186,45 @@ const isSuper = computed(() => !!auth.user?.is_super)
 // 飞书授权状态（提前声明，tabs 需据 auth_mode 决定是否展示「飞书授权」tab）
 const feishuStatus = ref({ authed: false, uat_expired: true, auth_mode: 'tenant', user_name: '', count: 0, last_fetch: null, last_run: {} })
 
+// 分组定义：把 10 个页签按运营语义归到 5 大类，导航分两级更清晰。
+const groups = [
+  { key: 'ops',    label: '运营数据', icon: '📊' },
+  { key: 'user',   label: '用户管理', icon: '👥' },
+  { key: 'ai',     label: 'AI 运营',  icon: '🤖' },
+  { key: 'source', label: '数据源',   icon: '🔌' },
+  { key: 'sys',    label: '系统配置', icon: '⚙️' },
+]
 const tabs = computed(() => [
-  { key: 'activity', label: '活跃统计' },
-  { key: 'users', label: '用户与自选' },
-  ...(isSuper.value ? [{ key: 'admins', label: '管理员' }] : []),
-  { key: 'chats', label: 'AI 对话' },
-  { key: 'aipicks', label: 'AI 荐股' },
-  { key: 'research', label: '产业链分析' },
-  { key: 'fenchuan', label: '公众号授权' },
-  // 应用身份自动授权时无需手动授权，不展示该 tab；仅用户 OAuth 模式才显示
-  ...(feishuStatus.value.auth_mode === 'user' ? [{ key: 'feishu', label: '飞书授权' }] : []),
-  { key: 'tokens', label: 'Token 用量' },
-  { key: 'llm', label: 'LLM 配置' },
+  { key: 'activity', label: '活跃统计',   group: 'ops' },
+  { key: 'tokens',   label: 'Token 用量', group: 'ops' },
+  { key: 'users',    label: '用户与自选', group: 'user' },
+  { key: 'chats',    label: 'AI 对话',    group: 'user' },
+  ...(isSuper.value ? [{ key: 'admins', label: '管理员', group: 'user' }] : []),
+  { key: 'aipicks',  label: 'AI 荐股',     group: 'ai' },
+  { key: 'research', label: '产业链分析', group: 'ai' },
+  { key: 'fenchuan', label: '公众号授权', group: 'source' },
+  // 飞书授权 tab 始终展示——缺凭据/Token 过期都靠这里修复，不能再被模式隐藏
+  { key: 'feishu', label: '飞书授权', group: 'source' },
+  { key: 'qq',     label: 'QQ群登录', group: 'source' },
+  { key: 'push',   label: '聚合推送', group: 'source' },
+  { key: 'llm',      label: 'LLM 配置',    group: 'sys' },
 ])
-const _tabKeys = ['activity', 'users', 'admins', 'chats', 'aipicks', 'research', 'fenchuan', 'feishu', 'tokens', 'llm']
+const _tabKeys = ['activity', 'users', 'admins', 'chats', 'aipicks', 'research', 'fenchuan', 'feishu', 'qq', 'push', 'tokens', 'llm']
 const tab = ref(_tabKeys.includes(router.currentRoute.value.query.tab)
   ? router.currentRoute.value.query.tab : 'activity')
+
+// 当前页签所属分组；点分组切到该组第一个页签。仅展示有可见页签的分组。
+const activeGroup = computed(() => tabs.value.find(t => t.key === tab.value)?.group || 'ops')
+const groupTabs = computed(() => tabs.value.filter(t => t.group === activeGroup.value))
+const visibleGroups = computed(() => {
+  const present = new Set(tabs.value.map(t => t.group))
+  return groups.filter(g => present.has(g.key))
+})
+function selectGroup(gkey) {
+  if (activeGroup.value === gkey) return
+  const first = tabs.value.find(t => t.group === gkey)
+  if (first) tab.value = first.key
+}
 
 const overview = ref({})
 const users = ref([])
@@ -922,17 +1244,38 @@ const {
   keyword: rsKeyword, name: rsName, kwList: rsKwList,
   limit: rsLimit, busy: rsBusy, msg: rsMsg, msgType: rsMsgType,
   running: rsRunning, queue: rsQueue, reports: rsReports, maxConcurrent: rsMaxConcurrent,
-  dailyKeywords: rsDailyKeywords, excludedCount: rsExcludedCount, newDaily: rsNewDaily, dailyBusy: rsDailyBusy,
+  dailyKeywords: rsDailyKeywords, excludedCount: rsExcludedCount, dailyStartHour: rsDailyStartHour, dailyToday: rsDailyToday, newDaily: rsNewDaily, dailyBusy: rsDailyBusy,
+  dailyFilter: rsDailyFilter, dailySearch: rsDailySearch, dailyExpanded: rsDailyExpanded,
+  dailyStatusCounts: rsDailyCounts, filteredDailyKeywords: rsDailyFiltered, dailyFolded: rsDailyFolded, visibleDailyKeywords: rsDailyVisible, setDailyFilter, dailyFoldThreshold: rsDailyFoldN,
   cancelling: rsCancelling,
   init: initResearch, addKeyword: addResearchKw, removeKeyword: removeResearchKw,
   addDailyKeyword, isDailyKeyword, removeDailyKeyword, includeAllDaily, toggleDailyForReport,
-  start: startResearch, viewReport, deleteReport, retryReport, cancel: cancelResearch,
+  start: startResearch, viewReport, deleteReport, retryReport, rerunReport: rerunResearch, cancel: cancelResearch,
   dequeue: dequeueResearch, moveQueue: moveResearch,
 } = useResearch()
+
+const { confirm } = useDialog()   // 自定义确认弹窗（替代浏览器原生 confirm）
 
 function isCancelling(j) {
   return !!rsCancelling.value[j.slug] || (j.stage && j.stage.includes('取消'))
 }
+
+// 每日定时：进度条各状态段宽度（done/running/failed 占比，pending 留白）
+function dailyPct(kind) {
+  const t = rsDailyKeywords.value.length || 1
+  return ((rsDailyToday.value[kind] || 0) / t * 100).toFixed(1) + '%'
+}
+const _DAILY_ST_TXT = { done: '今日已生成', running: '正在运行', queued: '排队中（共享队列）', failed: '今日失败', pending: '等待今天起跑/入队' }
+function dailyTagTitle(k) {
+  return `${_DAILY_ST_TXT[k.status] || '待跑'}${k.manual ? ' · 手动新增' : ''}`
+}
+// 每日清单筛选 chips：0 计数的非「全部」项隐藏（失败/运行中这类只在出现时才露出，减少噪音）
+const DAILY_FILTER_OPTS = [
+  { key: 'all', label: '全部' }, { key: 'pending', label: '待跑' }, { key: 'running', label: '运行中' },
+  { key: 'queued', label: '排队' }, { key: 'done', label: '已跑' }, { key: 'failed', label: '失败' }, { key: 'manual', label: '手动' },
+]
+const dailyFilterOpts = computed(() => DAILY_FILTER_OPTS.filter(o => o.key === 'all' || o.key === rsDailyFilter.value || (rsDailyCounts.value[o.key] || 0) > 0))
+const dailyFilterLabel = computed(() => (DAILY_FILTER_OPTS.find(o => o.key === rsDailyFilter.value) || {}).label || '')
 
 // 「已用时」计时器：每秒走一格，据 started_at 计算运行时长（mm:ss / h时mm分）
 const nowTs = ref(Date.now())
@@ -962,54 +1305,205 @@ const {
   msg: fcMsg, msgType: fcMsgType, loadStatus: loadFcStatus, startQr: startFcQr,
 } = useFenchuan()
 
-// ── 飞书授权 ──────────────────────────────────────────────────────────────────
-// feishuStatus 已在 tabs 之前声明
-const feishuAuthLoading = ref(false)
-const feishuRefreshing = ref(false)
-const feishuModeBusy = ref(false)
+// ── 聚合推送（公众号新增 → 飞书目标群，机器人身份发送）─────────────────────
+const {
+  status: qpStatus, saving: qpSaving, testing: qpTesting,
+  msg: qpMsg, msgType: qpMsgType,
+  loadStatus: loadPushStatus, saveConfig: savePushConfig, sendTest: sendPushTest,
+} = usePush()
+const pushChats = ref([])          // /api/feishu/chats 群列表缓存（目标群下拉/来源群勾选共用）
+const pushChatsLoading = ref(false)
+const pushTargetInput = ref('')    // 目标群下拉选中 chat_id
+const pushTargetManual = ref('')   // 目标群手填 chat_id（下拉没有的群）
+const pushSummaryInput = ref('')   // 总结群下拉选中 chat_id（''=跟随目标群）
+const pushSummaryManual = ref('')  // 总结群手填 chat_id
+const pushSendAppInput = ref('')   // 发送应用 id（''=自动选第一个可用）
+watch(() => qpStatus.value.target_chat, v => { pushTargetInput.value = v || '' })
+watch(() => qpStatus.value.target_chat_summary, v => { pushSummaryInput.value = v || '' })
+watch(() => qpStatus.value.send_app, v => { pushSendAppInput.value = v?.id || '' })
+async function loadPushChats() {
+  pushChatsLoading.value = true
+  try {
+    const { data } = await axios.get('/api/feishu/chats')
+    pushChats.value = data.chats || []
+  } catch { /* 静默 */ } finally { pushChatsLoading.value = false }
+}
+// 来源群勾选行 = 群列表 ∪ 当前配置（配置里有而列表没有的也显示，避免看不见摘不掉）
+const pushChatRows = computed(() => {
+  const src = qpStatus.value.source_chats || []
+  const byId = new Map(src.map(c => [c.chat_id, c]))
+  const target = qpStatus.value.target_chat
+  const rows = pushChats.value
+    .filter(c => c.chat_id && c.chat_id !== target)
+    .map(c => ({ chat_id: c.chat_id, name: c.name || '',
+                 emoji: (byId.get(c.chat_id) || {}).emoji || '', checked: byId.has(c.chat_id) }))
+  for (const c of src) {
+    if (c.chat_id !== target && !rows.some(r => r.chat_id === c.chat_id))
+      rows.push({ chat_id: c.chat_id, name: c.name || '', emoji: c.emoji || '', checked: true })
+  }
+  return rows
+})
+async function toggleSourceChat(c, on) {
+  const cur = (qpStatus.value.source_chats || []).map(x => ({ ...x }))
+  const i = cur.findIndex(x => x.chat_id === c.chat_id)
+  if (on && i < 0) cur.push({ chat_id: c.chat_id, name: c.name || '', emoji: c.emoji || '' })
+  if (!on && i >= 0) cur.splice(i, 1)
+  await savePushConfig({ source_chats: cur })
+}
+async function setSourceEmoji(c, emoji) {
+  const cur = (qpStatus.value.source_chats || []).map(x => ({ ...x }))
+  const row = cur.find(x => x.chat_id === c.chat_id)
+  if (row) { row.emoji = (emoji || '').trim(); await savePushConfig({ source_chats: cur }) }
+}
+async function savePushTarget() {
+  const cid = (pushTargetManual.value || '').trim() || (pushTargetInput.value || '').trim()
+  if (!cid) return
+  if (await savePushConfig({ target_chat: cid })) pushTargetManual.value = ''
+}
+async function savePushSummaryTarget() {
+  // 手填优先；清空下拉/手填 = 取消独立总结群（跟随目标群）
+  const manual = (pushSummaryManual.value || '').trim()
+  const cid = manual || (pushSummaryInput.value || '').trim()
+  if (!manual && !pushSummaryInput.value) {
+    if (!(await confirm('清空总结群？每日汇总/AI信号将跟随上方目标群发送'))) return
+  }
+  if (await savePushConfig({ target_chat_summary: cid })) pushSummaryManual.value = ''
+}
+function fmtPushTs(ts) {
+  if (!ts) return '—'
+  try { return new Date(ts * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) }
+  catch { return '—' }
+}
+// ── QQ 群来源（NapCat：扫码登录 / 监控群 / 回填）──────────────────────────
+const qqStatus = ref({ napcat_alive: false, message_count: 0, pending_ocr: 0 })
+const qqLoading = ref(false)
+const qqQrUrl = ref('')            // blob objectURL（端点带鉴权，<img src> 直接用会 401）
+const qqQrHint = ref('二维码加载中…')
+const qqQrLoading = ref(false)
+const qqGroupRows = ref([])
+const qqMsg = ref('')
+const qqMsgType = ref('')
+const qqBfLoading = ref({})
+let _qqQrTimer = null
+
+function qqFlash(text, type = 'ok') {
+  qqMsg.value = text
+  qqMsgType.value = type
+  setTimeout(() => { if (qqMsg.value === text) qqMsg.value = '' }, 4000)
+}
+
+async function loadQqStatus() {
+  qqLoading.value = true
+  try {
+    const { data } = await axios.get('/api/qq/status')
+    qqStatus.value = data
+    loadQqGroups()          // 离线时也返回历史见过的群（seen 注册表），可先勾好监控
+    if (data.napcat_alive) {
+      stopQqQrPoll()
+    } else {
+      loadQqQr()
+      startQqQrPoll()      // 离线期间 30s 轮询；二维码过期即重拉，登录成功自动停
+    }
+  } catch (e) {
+    qqFlash('QQ 状态获取失败：' + (e.response?.data?.detail || e.message), 'err')
+  } finally { qqLoading.value = false }
+}
+
+async function loadQqQr() {
+  qqQrLoading.value = true
+  try {
+    const resp = await axios.get('/api/qq/napcat/qr', { responseType: 'blob' })
+    if (qqQrUrl.value) URL.revokeObjectURL(qqQrUrl.value)
+    qqQrUrl.value = URL.createObjectURL(resp.data)
+    qqQrHint.value = ''
+  } catch (e) {
+    if (e.response?.status === 404) {
+      qqQrHint.value = '暂无有效二维码（可能刚登录成功，点「刷新」确认状态）'
+      loadQqStatus()   // 404 ≈ NapCat 已登录/未在登录流程，收敛状态并停轮询
+    } else {
+      qqQrHint.value = '二维码获取失败：' + (e.response ? `HTTP ${e.response.status}` : e.message)
+    }
+  } finally { qqQrLoading.value = false }
+}
+
+function startQqQrPoll() { if (!_qqQrTimer) _qqQrTimer = setInterval(loadQqQr, 30_000) }
+function stopQqQrPoll() {
+  if (_qqQrTimer) { clearInterval(_qqQrTimer); _qqQrTimer = null }
+  if (qqQrUrl.value) { URL.revokeObjectURL(qqQrUrl.value); qqQrUrl.value = '' }
+}
+
+async function loadQqGroups() {
+  try {
+    const { data } = await axios.get('/api/qq/groups')
+    qqGroupRows.value = data.groups || []
+  } catch { /* 静默：离线时仅见 seen 注册表 */ }
+}
+
+async function toggleQqGroup(g, on) {
+  const cur = new Set(qqGroupRows.value.filter(x => x.monitored).map(x => x.group_id))
+  if (on) cur.add(g.group_id); else cur.delete(g.group_id)
+  try {
+    const { data } = await axios.put('/api/qq/config', { groups: [...cur] })
+    const okIds = new Set(data.groups || [])
+    qqGroupRows.value = qqGroupRows.value.map(x => ({ ...x, monitored: okIds.has(x.group_id) }))
+    qqFlash('监控群已保存，即时生效')
+  } catch (e) {
+    qqFlash('保存失败：' + (e.response?.data?.detail || e.message), 'err')
+  }
+}
+
+async function backfillQqGroup(g) {
+  qqBfLoading.value = { ...qqBfLoading.value, [g.group_id]: true }
+  try {
+    const { data } = await axios.post('/api/qq/backfill', { group_id: g.group_id, count: 200, page_size: 20 })
+    qqFlash(`【${g.group_name || g.group_id}】回填完成：新增 ${data.inserted ?? 0} 条`)
+  } catch (e) {
+    qqFlash('回填失败：' + (e.response?.data?.detail || e.message), 'err')
+  } finally {
+    qqBfLoading.value = { ...qqBfLoading.value, [g.group_id]: false }
+  }
+}
+// 懒加载：进入「QQ群登录」tab 才拉状态/二维码，离开即停轮询（不在后台空转）
+watch(tab, t => {
+  if (t === 'qq') loadQqStatus()
+  else stopQqQrPoll()
+}, { immediate: true })
+// ── 飞书授权（多应用）──────────────────────────────────────────────────────
+// feishuStatus 已在 tabs 之前声明（聚合状态：count/last_fetch/last_run/authed/apps）
+const feishuApps = ref([])
 const feishuMsg = ref('')
 const feishuMsgType = ref('')
+const feishuRefreshing = ref(false)
+const feishuRefreshingApp = ref('')
+const feishuAuthLoading = ref('')
+const feishuAppBusy = ref(false)
+const feishuAppMsg = ref('')
+const feishuAppMsgType = ref('')
 
-async function setFeishuMode(mode) {
-  if (feishuModeBusy.value || feishuStatus.value.auth_mode === mode) return
-  feishuModeBusy.value = true
-  feishuMsg.value = ''
-  try {
-    await axios.put('/api/feishu/config', { auth_mode: mode })
-    await loadFeishuStatus()
-    feishuMsg.value = mode === 'tenant'
-      ? '已切到应用身份自动授权，无需点击，后台会自动抓取'
-      : '已切到用户 OAuth 授权，请点「去飞书授权」'
-    feishuMsgType.value = 'ok'
-  } catch (e) {
-    feishuMsg.value = '切换失败：' + (e.response?.data?.detail || e.message)
-    feishuMsgType.value = 'err'
-  } finally {
-    feishuModeBusy.value = false
-  }
+const feishuAdding = ref(false)
+const feishuAddForm = ref({ name: '', app_id: '', app_secret: '', redirect_uri: '', auth_mode: 'tenant' })
+const feishuEditing = ref('')
+const feishuEditForm = ref({ name: '', app_id: '', app_secret: '', redirect_uri: '', auth_mode: 'tenant' })
+
+function appBadge(app) {
+  if (!app.enabled || !app.creds_set) return 'warn'
+  if (app.authed && !app.uat_expired) return 'ok'
+  return 'warn'
+}
+function appStatusText(app) {
+  if (!app.enabled) return '已禁用'
+  if (!app.creds_set) return '缺凭据'
+  if (!app.authed) return app.auth_mode === 'user' ? '未授权' : '鉴权失败'
+  if (app.uat_expired) return 'Token 过期'
+  return '已授权'
 }
 
 async function loadFeishuStatus() {
   try {
     const { data } = await axios.get('/api/feishu/status')
     feishuStatus.value = data
+    feishuApps.value = data.apps || []
   } catch (e) { /* 静默 */ }
-}
-
-async function openFeishuAuth() {
-  feishuAuthLoading.value = true
-  feishuMsg.value = ''
-  try {
-    const { data } = await axios.get('/api/feishu/auth-url')
-    window.open(data.url, '_blank', 'width=800,height=600')
-    feishuMsg.value = '已打开飞书授权窗口，完成授权后点「立即抓取」或刷新页面'
-    feishuMsgType.value = 'ok'
-  } catch (e) {
-    feishuMsg.value = '获取授权链接失败：' + (e.response?.data?.detail || e.message)
-    feishuMsgType.value = 'err'
-  } finally {
-    feishuAuthLoading.value = false
-  }
 }
 
 async function refreshFeishu() {
@@ -1017,19 +1511,136 @@ async function refreshFeishu() {
   feishuMsg.value = ''
   try {
     const { data } = await axios.post('/api/feishu/refresh')
-    feishuStatus.value = { ...feishuStatus.value, ...data }
     feishuMsg.value = data.ok
       ? `✅ 抓取完成，新增 ${data.added} 条消息`
       : `⚠️ ${data.error || '抓取失败'}`
     feishuMsgType.value = data.ok ? 'ok' : 'err'
     await loadFeishuStatus()
   } catch (e) {
-    feishuMsg.value = e.response?.status === 401
-      ? '未授权，请先完成飞书授权'
-      : '抓取失败：' + (e.response?.data?.detail || e.message)
+    feishuMsg.value = '抓取失败：' + (e.response?.data?.detail || e.message)
     feishuMsgType.value = 'err'
   } finally {
     feishuRefreshing.value = false
+  }
+}
+
+async function crawlFeishuApp(app) {
+  feishuRefreshingApp.value = app.id
+  feishuMsg.value = ''
+  try {
+    const { data } = await axios.post(`/api/feishu/apps/${app.id}/crawl`)
+    feishuMsg.value = data.ok
+      ? `✅ ${app.name}：新增 ${data.added} 条`
+      : `⚠️ ${app.name}：${data.error || '抓取失败'}`
+    feishuMsgType.value = data.ok ? 'ok' : 'err'
+    await loadFeishuStatus()
+  } catch (e) {
+    feishuMsg.value = `${app.name} 抓取失败：` + (e.response?.data?.detail || e.message)
+    feishuMsgType.value = 'err'
+  } finally {
+    feishuRefreshingApp.value = ''
+  }
+}
+
+function startAddFeishuApp() {
+  feishuAddForm.value = { name: '', app_id: '', app_secret: '', redirect_uri: '', auth_mode: 'tenant' }
+  feishuAdding.value = true
+}
+
+async function submitAddFeishuApp() {
+  if (!feishuAddForm.value.app_id.trim()) {
+    feishuMsg.value = '请填入 App ID'; feishuMsgType.value = 'err'; return
+  }
+  feishuAppBusy.value = true
+  try {
+    await axios.post('/api/feishu/apps', {
+      name: feishuAddForm.value.name.trim(),
+      app_id: feishuAddForm.value.app_id.trim(),
+      app_secret: feishuAddForm.value.app_secret.trim() || undefined,
+      redirect_uri: feishuAddForm.value.redirect_uri.trim() || undefined,
+      auth_mode: feishuAddForm.value.auth_mode,
+    })
+    feishuAdding.value = false
+    feishuMsg.value = '✅ 应用已添加'; feishuMsgType.value = 'ok'
+    await loadFeishuStatus()
+  } catch (e) {
+    feishuMsg.value = '添加失败：' + (e.response?.data?.detail || e.message)
+    feishuMsgType.value = 'err'
+  } finally {
+    feishuAppBusy.value = false
+  }
+}
+
+function toggleEditFeishuApp(app) {
+  if (feishuEditing.value === app.id) {
+    feishuEditing.value = ''
+    return
+  }
+  feishuEditForm.value = {
+    name: app.name, app_id: app.app_id, app_secret: '',
+    redirect_uri: app.redirect_uri, auth_mode: app.auth_mode,
+  }
+  feishuAppMsg.value = ''
+  feishuEditing.value = app.id
+}
+
+async function saveFeishuApp(app) {
+  feishuAppBusy.value = true
+  feishuAppMsg.value = ''
+  try {
+    const body = {
+      name: feishuEditForm.value.name.trim(),
+      app_id: feishuEditForm.value.app_id.trim(),
+      redirect_uri: feishuEditForm.value.redirect_uri.trim(),
+      auth_mode: feishuEditForm.value.auth_mode,
+    }
+    if (feishuEditForm.value.app_secret.trim()) body.app_secret = feishuEditForm.value.app_secret.trim()
+    await axios.put(`/api/feishu/apps/${app.id}`, body)
+    feishuAppMsg.value = '✅ 已保存'; feishuAppMsgType.value = 'ok'
+    await loadFeishuStatus()
+  } catch (e) {
+    feishuAppMsg.value = '保存失败：' + (e.response?.data?.detail || e.message)
+    feishuAppMsgType.value = 'err'
+  } finally {
+    feishuAppBusy.value = false
+  }
+}
+
+async function toggleFeishuApp(app) {
+  try {
+    await axios.put(`/api/feishu/apps/${app.id}`, { enabled: !app.enabled })
+    await loadFeishuStatus()
+  } catch (e) {
+    feishuMsg.value = '切换失败：' + (e.response?.data?.detail || e.message)
+    feishuMsgType.value = 'err'
+  }
+}
+
+async function deleteFeishuApp(app) {
+  if (!await confirm(`确定删除应用「${app.name || app.app_id}」？已抓取的消息不会删除。`)) return
+  try {
+    await axios.delete(`/api/feishu/apps/${app.id}`)
+    feishuEditing.value = ''
+    await loadFeishuStatus()
+  } catch (e) {
+    feishuMsg.value = '删除失败：' + (e.response?.data?.detail || e.message)
+    feishuMsgType.value = 'err'
+  }
+}
+
+async function openFeishuAuth(app) {
+  feishuAuthLoading.value = app.id
+  feishuMsg.value = ''
+  try {
+    const { data } = await axios.get('/api/feishu/auth-url', { params: { app_id: app.id } })
+    window.open(data.url, '_blank', 'width=800,height=600')
+    feishuMsg.value = `已打开「${app.name}」授权窗口，完成后点「立即抓取」`
+    feishuMsgType.value = 'ok'
+  } catch (e) {
+    feishuMsg.value = '获取授权链接失败：' + (e.response?.data?.detail || e.message)
+    feishuMsgType.value = 'err'
+  } finally {
+    feishuAuthLoading.value = ''
   }
 }
 
@@ -1081,7 +1692,7 @@ const _userVal = {
 const displayUsers = computed(() => {
   const q = userQuery.value.trim().toLowerCase()
   let arr = users.value
-  if (q) arr = arr.filter(u => (u.username||'').toLowerCase().includes(q) || (u.email||'').toLowerCase().includes(q))
+  if (q) arr = arr.filter(u => (u.username||'').toLowerCase().includes(q) || (u.phone||'').includes(q) || (u.email||'').toLowerCase().includes(q))
   if (userFilter.value === 'online') arr = arr.filter(u => isOnline(u.username))
   if (userFilter.value === 'today') arr = arr.filter(u => u.activity?.active_today || isOnline(u.username))
   const { key, dir } = userSort.value
@@ -1127,6 +1738,27 @@ async function setActDays(d) {
 // ── 在线状态 ──────────────────────────────────────────────────────────────────
 const _onlineSet = computed(() => new Set(onlineUsers.value.map(u => u.username)))
 function isOnline(username) { return _onlineSet.value.has(username) }
+
+// 在线用户当前会话时长文案：35分 / 1.2时（数据来自 /admin/presence 的 duration_mins）
+function onlineDurText(username) {
+  const u = onlineUsers.value.find(x => x.username === username)
+  const m = u?.duration_mins || 0
+  if (m >= 60) return ' · ' + (m / 60).toFixed(1) + '时'
+  if (m >= 1) return ' · ' + Math.round(m) + '分'
+  return ''
+}
+
+// ISO 时间取「时:分」：'2026-11-24T14:32:11' → '14:32'（今日最晚在线时间用）
+function fmtHM(s) {
+  if (!s) return ''
+  const t = String(s)
+  return t.length >= 16 ? t.slice(11, 16) : ''
+}
+
+// 今日活跃人数（在线 ∪ 今日有心跳/功能日志），供「今日活跃」筛选 pill 计数
+const todayCount = computed(() =>
+  users.value.filter(u => u.activity?.active_today || isOnline(u.username)).length
+)
 
 async function loadOnlineUsers() {
   try {
@@ -1243,7 +1875,7 @@ async function addAdmin() {
 }
 
 async function removeAdmin(a) {
-  if (!confirm(`确定撤销「${a.username}」的管理员权限吗？`)) return
+  if (!await confirm(`确定撤销「${a.username}」的管理员权限吗？`)) return
   adminCfgBusy.value = true; adminCfgMsg.value = ''
   try {
     const { data } = await axios.delete(`/api/admin/admins/${encodeURIComponent(a.username)}`)
@@ -1258,7 +1890,7 @@ async function removeAdmin(a) {
 
 async function toggleAdmin(u, makeAdmin) {
   const verb = makeAdmin ? '设为管理员' : '取消其管理员'
-  if (!confirm(`确定要将「${u.username}」${verb}吗？`)) return
+  if (!await confirm(`确定要将「${u.username}」${verb}吗？`)) return
   adminBusyId.value = u.id
   error.value = ''
   try {
@@ -1317,11 +1949,14 @@ onMounted(() => {
   initAiPicks()
   loadFcStatus()
   loadFeishuStatus()
+  loadPushStatus()
+  loadPushChats()
   if (isSuper.value) loadAdmins()
   _presenceTimer = setInterval(loadOnlineUsers, 30_000)
 })
 onUnmounted(() => {
   if (_presenceTimer) clearInterval(_presenceTimer)
+  stopQqQrPoll()
 })
 </script>
 
@@ -1336,25 +1971,7 @@ onUnmounted(() => {
   gap: 16px;
 }
 
-/* ── 页头 ──────────────────────────────────────────────────────────── */
-.page-hdr {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.page-title {
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--text-1);
-  margin: 0;
-  line-height: 1.2;
-}
-.page-date {
-  font-size: 12px;
-  color: var(--text-3);
-  margin-top: 2px;
-}
+/* ── 页头（结构用全站 qf-page-head，这里只留刷新按钮样式）──────────── */
 .hdr-refresh {
   display: flex;
   align-items: center;
@@ -1424,7 +2041,7 @@ onUnmounted(() => {
   gap: 6px;
   margin-bottom: 3px;
 }
-.mc-val { font-size: 22px; font-weight: 700; color: var(--text-1); line-height: 1.1; margin-bottom: 3px; }
+.mc-val { font-family: var(--font-num); font-size: 22px; font-weight: 700; color: var(--text-1); line-height: 1.1; margin-bottom: 3px; font-variant-numeric: tabular-nums; }
 .mc-sub { font-size: 11px; color: var(--text-3); }
 .mc-spark { width: 100%; height: 24px; display: block; margin-top: 6px; }
 .spark-line { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
@@ -1442,11 +2059,38 @@ onUnmounted(() => {
   padding: 1px 5px;
 }
 
-/* ── Tab 导航 ──────────────────────────────────────────────────────── */
+/* ── 分组导航（一级：大类）────────────────────────────────────────── */
+.grp-nav {
+  position: sticky;
+  top: 0;
+  z-index: 11;
+  background: var(--bg-base, var(--bg-surface));
+  margin: 0 -24px;
+  padding: 6px 24px;
+}
+.grp-nav-scroll {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.grp-nav-scroll::-webkit-scrollbar { display: none; }
+/* 分组按钮用全站 qf-seg 分段控制器（global.css），这里只留图标与在线点 */
+.grp-ico { font-size: 13px; line-height: 1; }
+.grp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #16a34a;
+  box-shadow: 0 0 0 2px rgba(22,163,74,.25);
+}
+
+/* ── Tab 导航（二级：组内页签）────────────────────────────────────── */
 .tab-nav {
   border-bottom: 1px solid var(--border);
   position: sticky;
-  top: 0;
+  top: 46px;   /* 紧贴 qf-seg 分组条下沿 */
   z-index: 10;
   background: var(--bg-base, var(--bg-surface));
   margin: 0 -24px;
@@ -1537,7 +2181,7 @@ onUnmounted(() => {
 .vol-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .vol-item { background: var(--bg-hover); border-radius: 8px; padding: 10px 12px; }
 .vol-label { font-size: 11px; color: var(--text-3); letter-spacing: .03em; }
-.vol-val { font-size: 18px; font-weight: 700; color: var(--text-1); margin: 2px 0; }
+.vol-val { font-family: var(--font-num); font-size: 18px; font-weight: 700; color: var(--text-1); margin: 2px 0; font-variant-numeric: tabular-nums; }
 .vol-sub { font-size: 11px; color: var(--text-3); }
 .vol-up .vol-val { color: #16a34a; }
 .vol-down .vol-val { color: #dc2626; }
@@ -1657,8 +2301,10 @@ onUnmounted(() => {
 }
 @keyframes livepulse { 0%,100% { box-shadow: 0 0 0 2px rgba(22,163,74,.25); } 50% { box-shadow: 0 0 0 4px rgba(22,163,74,.1); } }
 .row-online td:first-child { position: relative; }
-.status-online { color: #16a34a; font-size: 12px; font-weight: 600; }
-.status-today  { color: #4ade80; font-size: 12px; }
+.status-online { color: #16a34a; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.status-today  { color: #16a34a; font-size: 12px; font-weight: 600; }
+/* 「今日活跃 · HH:MM」的时间尾巴：弱化显示，突出状态本身 */
+.today-time { color: var(--text-3); font-weight: 400; margin-left: 5px; font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
 
 /* ── 徽章 ───────────────────────────────────────────────────────────── */
 .badge {
@@ -1738,6 +2384,38 @@ onUnmounted(() => {
 .btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
 .btn-ghost:disabled { opacity: .55; cursor: default; }
 .btn-row { display: flex; gap: 10px; flex-wrap: wrap; }
+/* 飞书凭据配置 */
+.feishu-alert {
+  background: rgba(240,180,40,.1); border: 1px solid rgba(240,180,40,.35);
+  color: var(--text-1); padding: 10px 14px; border-radius: 8px;
+  font-size: 13px; line-height: 1.7; margin-bottom: 14px;
+}
+.feishu-alert code { background: var(--bg-2); padding: 0 5px; border-radius: 4px; font-size: 12px; }
+.feishu-app-card {
+  background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px;
+  padding: 14px 16px; margin-bottom: 12px;
+}
+.feishu-app-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.app-id-line { font-size: 12px; margin-top: 4px; }
+.feishu-edit-form {
+  margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border);
+  display: flex; flex-direction: column; gap: 10px;
+}
+.btn-ghost.danger { color: #e05a5a; border-color: rgba(224,90,90,.4); }
+.btn-ghost.danger:hover { border-color: #e05a5a; color: #e05a5a; }
+.feishu-creds {
+  background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px;
+  padding: 14px 16px; margin-bottom: 4px; display: flex; flex-direction: column; gap: 10px;
+}
+.cred-row { display: flex; align-items: center; gap: 12px; }
+.cred-label { width: 86px; flex-shrink: 0; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.cred-input {
+  flex: 1; min-width: 0; background: var(--bg-1); border: 1px solid var(--border);
+  border-radius: 8px; color: var(--text-1); padding: 7px 11px; font-size: 13px; outline: none;
+}
+.cred-input:focus { border-color: var(--accent); }
+.cred-ok { font-size: 12.5px; color: var(--success); align-self: center; }
+
 .seg-row { display: inline-flex; gap: 0; border: 1.5px solid var(--border); border-radius: 8px; overflow: hidden; flex-wrap: wrap; }
 .seg-btn {
   padding: 7px 14px; font-size: 13px; font-weight: 600; border: none;
@@ -1761,21 +2439,71 @@ onUnmounted(() => {
 
 /* ── 标签 ───────────────────────────────────────────────────────────── */
 .tag { display: inline-block; font-size: 11px; padding: 1px 6px; margin-right: 3px; background: rgba(37,99,235,.1); color: var(--accent); border-radius: 6px; }
+/* ── 每日定时·今日进度 ─────────────────────────────────────────────── */
+.daily-prog { margin: 4px 0 12px; }
+.daily-prog-bar {
+  display: flex; height: 8px; border-radius: 6px; overflow: hidden;
+  background: var(--bg-hover); border: 1px solid var(--border);
+}
+.dp-seg { height: 100%; transition: width .4s ease; }
+.dp-seg.done    { background: #16a34a; }
+.dp-seg.running { background: #3b82f6; }
+.dp-seg.queued  { background: #f59e0b; }
+.dp-seg.failed  { background: #dc2626; }
+.daily-prog-stats { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 7px; font-size: 12px; }
+.dp-stat { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); }
+.dp-stat::before { content: '●'; font-size: 9px; }
+.dp-stat.done::before    { color: #16a34a; }
+.dp-stat.running::before { color: #3b82f6; }
+.dp-stat.queued::before  { color: #f59e0b; }
+.dp-stat.pending::before { color: var(--text-3); }
+.dp-stat.failed::before  { color: #dc2626; }
+
 .tag-list { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }
 .kw-tag {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 8px 4px 10px;
+  padding: 4px 8px 4px 9px;
   font-size: 13px;
   background: var(--bg-hover);
   border: 1px solid var(--border);
   border-radius: 14px;
 }
-.kw-tag.manual { border-color: var(--accent); background: rgba(59,130,246,.08); }
-.kw-tag.manual::before { content: '＋'; font-size: 11px; color: var(--accent); margin-right: 1px; }
+.kw-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
+.kw-tag.st-done    .kw-dot { background: #16a34a; }
+.kw-tag.st-running .kw-dot { background: #3b82f6; animation: kwPulse 1.1s ease-in-out infinite; }
+.kw-tag.st-queued  .kw-dot { background: #f59e0b; }
+.kw-tag.st-failed  .kw-dot { background: #dc2626; }
+.kw-tag.st-done    { border-color: rgba(22,163,74,.4);  background: rgba(22,163,74,.07); }
+.kw-tag.st-running { border-color: rgba(59,130,246,.55); background: rgba(59,130,246,.1); font-weight: 600; }
+.kw-tag.st-queued  { border-color: rgba(245,158,11,.5);  background: rgba(245,158,11,.08); }
+.kw-tag.st-failed  { border-color: rgba(220,38,38,.4);  background: rgba(220,38,38,.06); }
+@keyframes kwPulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+.kw-tag.manual::after { content: '＋'; font-size: 11px; color: var(--accent); margin-left: 1px; }
 .kw-x { border: none; background: none; cursor: pointer; color: var(--text-3); font-size: 15px; line-height: 1; padding: 0; }
 .kw-x:hover { color: #dc2626; }
+
+/* ── 每日定时·筛选工具条 ─────────────────────────────────────────────── */
+.daily-toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.daily-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.df-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid var(--border); background: var(--bg-hover); color: var(--text-2);
+  border-radius: 14px; padding: 3px 10px; font-size: 12px; cursor: pointer;
+  transition: border-color .15s, color .15s, background .15s;
+}
+.df-chip:hover { border-color: var(--accent); color: var(--accent); }
+.df-cnt { font-size: 11px; opacity: .65; font-variant-numeric: tabular-nums; }
+.df-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.df-chip.on .df-cnt { opacity: .9; }
+.df-chip.failed:not(.on)  { border-color: rgba(220,38,38,.4);  color: #dc2626; }
+.df-chip.running:not(.on) { border-color: rgba(59,130,246,.45); color: #3b82f6; }
+.df-chip.queued:not(.on)  { border-color: rgba(245,158,11,.45); color: #f59e0b; }
+.df-chip.done:not(.on)    { border-color: rgba(22,163,74,.4);   color: #16a34a; }
+.df-search { flex: 1; min-width: 140px; max-width: 240px; height: 28px; padding: 0 10px; font-size: 12px; }
+.daily-more { text-align: center; margin: 6px 0 2px; }
+.btn-ghost.sm { font-size: 12px; padding: 3px 12px; border-radius: 14px; }
 
 /* ── AI 荐股 ────────────────────────────────────────────────────────── */
 .status-badge { font-size: 11px; padding: 2px 8px; border-radius: 8px; font-weight: 600; }
@@ -1790,7 +2518,7 @@ onUnmounted(() => {
 }
 .ap-kv { background: var(--bg-hover); border-radius: 8px; padding: 10px 12px; }
 .ap-k { font-size: 11px; color: var(--text-3); }
-.ap-v { font-size: 15px; font-weight: 600; color: var(--text-1); margin-top: 3px; }
+.ap-v { font-family: var(--font-num); font-size: 15px; font-weight: 600; color: var(--text-1); margin-top: 3px; font-variant-numeric: tabular-nums; }
 .noteg { font-size: 10px; margin-left: 5px; padding: 1px 5px; border-radius: 6px; background: rgba(240,180,40,.14); color: #b8860b; }
 .rs-summary { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fail-badge  { font-size: 10px; margin-left: 5px; padding: 1px 5px; border-radius: 4px; background: rgba(220,38,38,.12); color: #dc2626; font-weight: 600; }
@@ -2007,16 +2735,51 @@ onUnmounted(() => {
   .two-col { grid-template-columns: 1fr; }
   .metric-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
 }
-@media (max-width: 600px) {
+@media (max-width: 768px) {
   .admin-view { padding: 12px 14px 32px; gap: 12px; }
+  .grp-nav { margin: 0 -14px; padding: 6px 14px; }
   .tab-nav { margin: 0 -14px; padding: 0 14px; }
+  .grp-nav .qf-seg-item { padding: 5px 10px; font-size: 12px; }
   .metric-grid { grid-template-columns: 1fr 1fr; }
   .vol-grid { grid-template-columns: 1fr 1fr; }
   .toolbar { gap: 8px; }
+  .search-box { flex: 1 1 160px; min-width: 0; }
   .filter-pills { overflow-x: auto; -webkit-overflow-scrolling: touch; flex-wrap: nowrap; }
   .fc-layout { flex-direction: column; }
   .fc-qr-box, .fc-placeholder { width: 180px; height: 180px; }
   .job-grid { grid-template-columns: 1fr; }
   .queue-meta { display: none; }
+  /* 等待队列操作按钮：窄屏换行防溢出 */
+  .queue-acts { flex-wrap: wrap; gap: 4px; }
+  /* 飞书凭据行：纵向堆叠 */
+  .cred-row { flex-direction: column; align-items: stretch; gap: 4px; }
+  .cred-label { width: auto; }
+  /* 研报 MAP 模型分布行：纵向堆叠，进度条跨整行 */
+  .mc-model-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .mc-model-row .tier-badge { order: 1; }
+  .mc-model-row .model-name { order: 2; flex: 1 1 auto; min-width: 0; }
+  .mc-model-row .model-cnt { order: 3; }
+  .mc-model-row .model-track { order: 4; flex: 1 1 100%; }
 }
+
+/* ── 聚合推送 tab ──────────────────────────────────────────────────── */
+.push-switch {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 13px; color: var(--text-2); cursor: pointer; user-select: none;
+}
+.push-list {
+  display: flex; flex-direction: column; gap: 4px; max-height: 340px;
+  overflow-y: auto; padding-right: 4px; margin-bottom: 12px;
+}
+.push-item {
+  display: flex; align-items: center; gap: 10px; padding: 7px 10px;
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  cursor: pointer; font-size: 13px; transition: border-color .12s, background .12s;
+}
+.push-item:hover { border-color: var(--accent); }
+.push-item.on { background: rgba(37,99,235,.06); border-color: rgba(37,99,235,.35); }
+.push-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-1); }
+/* ── QQ 登录二维码（NapCat 二维码是深色块，白底保证手机可扫） ─────────── */
+.qq-qr-box { display: flex; justify-content: center; padding: 14px; border: 1px dashed var(--border); border-radius: 10px; background: #fff; }
+.qq-qr-box img { width: 240px; height: 240px; }
 </style>

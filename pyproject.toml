@@ -25,6 +25,7 @@ ml = [
     "scipy>=1.11",
 ]
 api = [
+    "exchange-calendars>=4.11,<5",
     "fastapi>=0.109",
     "uvicorn>=0.27",
     "anthropic>=0.25",
@@ -39,6 +40,10 @@ api = [
     "pdfplumber>=0.10",
     "PyMuPDF>=1.23",
     "beautifulsoup4>=4.12",
+    "playwright>=1.40",   # 机构荐股(知识星球)扫码授权:headless chromium 抓 wx.zsxq.com cookie
+    "scipy>=1.11",        # research/layered 分层回测(IC/分层)运行时依赖,非仅 ml
+    "rapidocr-onnxruntime",  # 飞书图片 OCR(本地 RapidOCR,免 LLM 配额,惰性加载)
+    "opencv-python-headless",  # RapidOCR 依赖,headless 版无 libGL.so.1(无 GUI 服务器)
 ]
 dev = [
     "pytest>=7.4",

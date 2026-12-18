@@ -27,6 +27,8 @@ from pathlib import Path
 
 from fastapi import APIRouter, Query
 
+from quantforge.data.feed.akshare_compat import resolve_ak_fn
+
 router = APIRouter(prefix="/price-surge", tags=["price-surge"])
 
 logger = logging.getLogger("quantforge.api.price_surge")
@@ -578,7 +580,7 @@ async def _run_ai_analysis(harvest: dict) -> dict:
         "5. 只输出 JSON 对象本身，不要任何额外文字或代码块标记。"
     )
 
-    text = await chat(system, user, max_tokens=3000, caller="price_surge_analysis", timeout=240)
+    text = await chat(system, user, max_tokens=3000, caller="price_surge_analysis", timeout=240, disable_reasoning=True)
     data = _loads_lenient(text)
     if not isinstance(data, dict):
         data = {}
@@ -1045,13 +1047,34 @@ async def backfill(date_str: str = Query(..., alias="date", description="回填�
     }
 
 
+@router.post("/archive")
+async def archive_now():
+    """手动 / 系统定时**同步**归档当日涨价分析：采集线索 → AI 归纳 → 落 ``price_surge:analysis:{today}``。
+
+    供 ``deploy/refresh_price_surge.sh``(systemd timer 每晚 22:00) 与手动 CLI 调用。
+    与 ``/refresh``(异步、后台生成、供前端按钮) 的区别：本端点**同步等待 AI 跑完**并返回归档
+    摘要，便于脚本/定时任务确认结果已落盘（status=ok 即已写入当日存档键）。
+    """
+    result = await _archive_today()
+    return {
+        "status": "ok" if result else "error",
+        "date": date.today().isoformat(),
+        "theme_count": len(result.get("themes") or []),
+        "summary": result.get("summary", ""),
+        "generated_at": result.get("generated_at"),
+    }
+
+
 # ── 每日自动归档 ───────────────────────────────────────────────────────────────
-# 需求：每个交易日「晚 10 点」归纳当日涨价线索，供客户次日开盘前回看。AI 分析以
+# 需求：每晚「22:00」归纳当日涨价线索，供客户次日开盘前回看。AI 分析以
 # price_surge:analysis:{date} 落档，但仅在有人访问时才生成；这里加一个盘后定时任务，
-# 无人访问也把分析存进去，保证「历史存档 / 时间脉络」每天有底。默认开，QF_NO_PRICE_SURGE_DAILY=1 关。
+# 无人访问也把分析存进去，保证「历史存档 / 时间脉络」每天有底。
 #
-# 触发规则（用户要求）：每日 22:00 触发，但仅在「今天是交易日，或明天是交易日（=开盘前 1 日）」
-# 时才真正归档——即跳过纯休市夜（周六、长假中段），并保证每个开盘日的前一晚都有最新分析。
+# **触发方式（默认）**：systemd timer(quantforge-price-surge.timer, 每晚 22:00) 调
+# deploy/refresh_price_surge.sh → POST /api/price-surge/archive 同步归档（每晚固定跑，含周末）。
+# 下面的进程内 daily_archive_scheduler 为**备选**：无 systemd 的环境设 QF_PRICE_SURGE_DAILY=1 启用，
+# 仍按「今天是交易日，或明天是交易日（=开盘前 1 日）」门控——跳过纯休市夜（周六、长假中段），
+# 保证每个开盘日的前一晚都有最新分析，同时不在休市夜浪费 token。
 
 _DAILY_HM = (22, 0)
 
@@ -1068,9 +1091,11 @@ def _trade_days() -> frozenset[date]:
         return _TRADE_CAL[1]
     days: frozenset[date] = frozenset()
     try:
-        import akshare as ak
-
-        df = ak.tool_trade_date_hist_sina()
+        # 1.20.45 更名 calendar_trade_date_hist_sina, 兼容层解析(列 trade_date 一致)
+        fn = resolve_ak_fn("tool_trade_date_hist_sina")
+        if fn is None:
+            raise RuntimeError("akshare 交易日历接口不可用")
+        df = fn()
         col = df["trade_date"]
         parsed: set[date] = set()
         for v in col:
@@ -1115,8 +1140,12 @@ def _seconds_until(hour: int, minute: int) -> float:
     return (nxt - now).total_seconds()
 
 
-async def _archive_today() -> None:
-    """采集当日线索 → AI 分析 → 覆盖写入 price_surge:analysis:{today}。best-effort。"""
+async def _archive_today() -> dict:
+    """采集当日线索 → AI 分析 → 覆盖写入 price_surge:analysis:{today}。
+
+    best-effort：成功返回分析结果 dict，失败记日志并返回 ``{}``（供进程内调度器与
+    ``/archive`` 端点共用，避免重复实现归档链路）。
+    """
     from quantforge.data.storage import db_cache
     try:
         harvest = await asyncio.to_thread(_harvest_signals)
@@ -1125,8 +1154,10 @@ async def _archive_today() -> None:
         result = await _run_ai_analysis(harvest)
         db_cache.set(_analysis_ck(), result, ttl_seconds=366 * 86400, category="price_surge")
         logger.info("price_surge 当日存档完成：%s 个主题", len(result.get("themes") or []))
+        return result
     except Exception as e:
         logger.warning("price_surge 当日存档失败：%s", e)
+        return {}
 
 
 async def daily_archive_scheduler() -> None:

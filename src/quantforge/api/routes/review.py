@@ -94,6 +94,7 @@ def _collect_research_after_close(limit: int = 40) -> list[dict]:
                 "author": r.get("author", ""),
                 "title": r.get("ai_title") or r.get("title") or "",
                 "text": (r.get("preview") or "")[:300],
+                "time": (r.get("created_at") or "")[5:16].replace("T", " "),
             })
             if len(items) >= limit:
                 break
@@ -198,8 +199,7 @@ async def _ai_review_brief(market: dict, lhb: dict, limit: dict,
         "全文中文，每条要点一句话、直给结论、控制在 40 字内；只用「· 」作要点符号，"
         "不要数字编号、不要罗列原文出处、不要使用 * # 等 markdown 符号。"
     )
-    text = await chat(system, user, max_tokens=1800, caller="review_brief", timeout=60,
-                      provider=morning._LLM_PROVIDER)
+    text = await chat(system, user, max_tokens=1800, caller="review_brief", timeout=60)
     return _parse_brief(text)
 
 
@@ -272,10 +272,12 @@ async def review_history():
 async def review_summary(
     user: Optional[dict] = Depends(get_optional_user),
     day: Optional[str] = Query(None, alias="date"),
+    force: bool = Query(False, description="手动强制刷新：清 LHB/营业部当日缓存取最新游资"),
 ):
     """每日复盘：一屏聚合（收盘视角）。各板块独立兜底、并行抓取。
 
     带 ``?date=YYYY-MM-DD`` 且非今日时，直接返回该日存档（无存档则 empty）。
+    ``?force=true`` 仅对今日有效：清龙虎榜/营业部当日缓存以取最新游资数据（不动 AI 缓存）。
     """
     if day and day != date.today().isoformat():
         snap = morning.load_snapshot("review", day)
@@ -284,8 +286,13 @@ async def review_summary(
         return {"date": day, "archived": True, "empty": True}
 
     from quantforge.api.routes import review_framework as rf
+    if force:
+        from quantforge.data.storage import db_cache as _db
+        _today = date.today().isoformat()
+        await asyncio.to_thread(_db.delete, f"review:lhb:{_today}")
+        await asyncio.to_thread(_db.delete, f"review:depts:{_today}")
 
-    (market, brief, clues, lhb, limit, hsgt, margin, watchlist, watchlist_risk) = await asyncio.gather(
+    (market, brief, clues, lhb, limit, hsgt, margin, watchlist, watchlist_risk, abnormal, strong_sectors) = await asyncio.gather(
         morning._safe(morning._section_market(), "market", {"ok": False}, timeout=12),
         morning._safe(_section_brief(), "brief", {"ok": False}, timeout=10),
         morning._safe(rf._section_clues(), "clues", {"ok": False}, timeout=10),
@@ -295,12 +302,18 @@ async def review_summary(
         morning._safe(_section_margin(), "margin", {"ok": False}, timeout=12),
         morning._safe(rf._section_watchlist_review(user), "watchlist_review", {"ok": False}, timeout=12),
         morning._safe(rf._section_watchlist_risk(user), "watchlist_risk", {"ok": False}, timeout=16),
+        morning._safe(rf._section_abnormal(), "abnormal", {"ok": False}, timeout=20),
+        morning._safe(rf._section_strong_sectors(), "strong_sectors", {"ok": False}, timeout=15),
     )
-    # 龙头依赖龙虎榜 + 连板，复用上面已取的结果，避免重复抓取
+    # 龙头 / 强势股票 依赖龙虎榜 + 连板，复用上面已取的结果，避免重复抓取
     dragons = await morning._safe(
         rf._section_dragons(lhb if isinstance(lhb, dict) else None,
                             limit if isinstance(limit, dict) else None),
         "dragons", {"ok": False}, timeout=10)
+    strong_stocks = await morning._safe(
+        rf._section_strong_stocks(limit if isinstance(limit, dict) else None,
+                                   lhb if isinstance(lhb, dict) else None),
+        "strong_stocks", {"ok": False}, timeout=12)
 
     payload = {
         "date": date.today().isoformat(),
@@ -310,7 +323,10 @@ async def review_summary(
         "clues": clues,              # 新增线索（今日事件/订单/缺口 → 受益票，结构化）
         "lhb": lhb,                  # 龙虎榜（明细 + 机构净买排行 + 活跃营业部/游资）
         "dragons": dragons,          # 龙头股票
+        "strong_sectors": strong_sectors,  # 强势板块（综合强度 Top 榜 · 带逻辑）
+        "strong_stocks": strong_stocks,    # 强势股票（连板+资金+动能 Top 榜 · 带逻辑）
         "limit": limit,              # 连板梯队
+        "abnormal": abnormal,        # 异动板块 + 严重异动提醒
         "hsgt": hsgt,                # 北向/南向
         "margin": margin,            # 两市两融
         "watchlist_review": watchlist,  # 自选股梳理（按用户，不入存档）
@@ -400,18 +416,40 @@ async def review_push(user: Optional[dict] = Depends(get_optional_user)):
 # 齐全，summary 内部 maybe_archive 即把当天整张报告落档。每块都各自兜底。
 
 _MORNING_HM = (8, 0)    # 晨报固定早上 8:00 更新
-_REVIEW_HM = (22, 0)    # 复盘固定晚上 22:00 更新
+_REVIEW_HM = (22, 0)    # 复盘固定晚上 22:00 更新（终盘定稿）
+# 复盘 0:00-22:00 每小时整点轻刷新行情/异动/游资；其中 15:00 收盘与 22:00 终盘重生 AI。
+_REVIEW_REFRESH_HOURS = list(range(0, 23))   # 0..22
+_REVIEW_AI_REGEN_HOURS = {15, 22}
 
 
-async def _capture(kind: str) -> None:
-    """触发 + 等待预热 → 让 summary 自动落档。best-effort。"""
+async def _capture(kind: str, force_ai: bool = False, wait_archive: bool = False) -> None:
+    """触发 + 等待预热 → 让 summary 自动落档。best-effort。
+
+    ``force_ai`` 仅对复盘有意义：先删当日 brief/clues AI 缓存，使预热重新生成正文与线索，
+    用于收盘/终盘让 AI 随最新数据演进。``wait_archive`` 或 ``force_ai`` 或晨报才 sleep 等
+    LLM 并二次调用以落档；轻刷新（复盘整点非重生点）走 :func:`_refresh_review_light`。
+    """
     fn = morning.morning_summary if kind == "morning" else review_summary
     try:
+        if force_ai and kind == "review":
+            from quantforge.data.storage import db_cache as _db
+            today = date.today().isoformat()
+            await asyncio.to_thread(_db.delete, f"review:brief_ai:{today}")
+            await asyncio.to_thread(_db.delete, f"review:clues_ai:{today}")
         await fn(user=None)          # 第一次：触发后台预热（返回 pending 不要紧）
-        await asyncio.sleep(150)     # 给 LLM 正文/研判留出预热时间
-        await fn(user=None)          # 第二次：缓存已填，summary 内部 maybe_archive 落档
+        if force_ai or kind == "morning" or wait_archive:
+            await asyncio.sleep(150)  # 给 LLM 正文/研判留出预热时间
+            await fn(user=None)       # 第二次：缓存已填，summary 内部 maybe_archive 落档
     except Exception as exc:  # noqa: BLE001
         logger.debug("daily report capture(%s) failed: %s", kind, exc)
+
+
+async def _refresh_review_light() -> None:
+    """复盘整点轻刷新：仅重取实时行情/异动/游资，AI 走当日缓存，不等 LLM、不落档。"""
+    try:
+        await review_summary(user=None)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("review light refresh failed: %s", exc)
 
 
 def _seconds_until(hour: int, minute: int) -> float:
@@ -423,23 +461,30 @@ def _seconds_until(hour: int, minute: int) -> float:
 
 
 async def daily_snapshot_scheduler() -> None:
-    """盘前晨报、盘后复盘各自定时存档；启动时补一次当天缺失的存档。"""
+    """晨报 8:00；复盘 0:00-22:00 每小时刷新（15:00/22:00 重生 AI 并落档）；启动补当天缺失存档。"""
     await asyncio.sleep(45)  # 让启动其它预热先跑
     today = date.today().isoformat()
     try:
         if not morning.load_snapshot("morning", today):
             await _capture("morning")
         if not morning.load_snapshot("review", today):
-            await _capture("review")
+            await _capture("review", wait_archive=True)
     except Exception as exc:  # noqa: BLE001
         logger.debug("daily report startup backfill failed: %s", exc)
 
     while True:
-        m_wait = _seconds_until(*_MORNING_HM)
-        r_wait = _seconds_until(*_REVIEW_HM)
-        if m_wait <= r_wait:
-            await asyncio.sleep(max(60, m_wait))
+        # 候选时刻：晨报 8:00 + 复盘每小时 0..22；选最近的一个睡眠等待
+        candidates: list[tuple[float, str]] = [(_seconds_until(*_MORNING_HM), "morning")]
+        for h in _REVIEW_REFRESH_HOURS:
+            candidates.append((_seconds_until(h, 0), "review"))
+        candidates.sort(key=lambda x: x[0])
+        wait, kind = candidates[0]
+        await asyncio.sleep(max(60, wait))
+        now_h = datetime.now().hour
+        if kind == "morning":
             await _capture("morning")
-        else:
-            await asyncio.sleep(max(60, r_wait))
-            await _capture("review")
+        else:  # 复盘整点：15/22 重生 AI 并落档，其余轻刷新
+            if now_h in _REVIEW_AI_REGEN_HOURS:
+                await _capture("review", force_ai=True)
+            else:
+                await _refresh_review_light()

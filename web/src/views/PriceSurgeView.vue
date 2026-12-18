@@ -3,7 +3,7 @@
     <!-- 顶部标题栏 -->
     <div class="ps-header">
       <div class="ps-header-left">
-        <h1 class="ps-title">涨价逻辑</h1>
+        <h1 class="ps-title">涨价逻辑 <span class="qf-en">Price Surge</span></h1>
         <span class="ps-subtitle">以事件驱动（涨价函 / 产品涨价）· 每主题一年时间线</span>
       </div>
       <div class="ps-header-right">
@@ -947,6 +947,8 @@ onMounted(async () => {
   }
   .ps-signals { order: -1; }
   .ps-signal-list { max-height: 50vh; }
+  /* 面板头内边距收窄 */
+  .ps-panel-head { padding: 10px 12px 8px; }
   .ps-theme-head { flex-direction: column; }
   .ps-pending-box { flex-wrap: wrap; }
   .ps-btn-poll { margin-left: 0; }

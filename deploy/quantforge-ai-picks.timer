@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily AI picks refresh at 15:05 (trading days, Mon–Fri)
+
+[Timer]
+# A 股 15:00 收盘，15:05 触发收盘后刷新；仅工作日（周末由脚本再兜底跳过）
+OnCalendar=Mon..Fri 15:05:00
+Persistent=false
+AccuracySec=10s
+Unit=quantforge-ai-picks.service
+
+[Install]
+WantedBy=timers.target

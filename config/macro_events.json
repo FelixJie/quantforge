@@ -1,0 +1,25 @@
+{
+  "_comment": "首页宏观时间线事件配置。FOMC/重要会议日期每年更新一次；季报披露窗口固定；CPI/PPI/LPR 用 recurring 月度重复展开。过期事件前端自动不展示。last reviewed: 2026-07。",
+  "events": [
+    {"date": "2026-01-29", "title": "美联储 FOMC 议息(北京时间次日凌晨公布)", "type": "fomc", "importance": "高"},
+    {"date": "2026-03-18", "title": "美联储 FOMC 议息", "type": "fomc", "importance": "高"},
+    {"date": "2026-04-29", "title": "美联储 FOMC 议息", "type": "fomc", "importance": "高"},
+    {"date": "2026-06-17", "title": "美联储 FOMC 议息(含点阵图)", "type": "fomc", "importance": "高"},
+    {"date": "2026-07-29", "title": "美联储 FOMC 议息", "type": "fomc", "importance": "高"},
+    {"date": "2026-09-16", "title": "美联储 FOMC 议息", "type": "fomc", "importance": "高"},
+    {"date": "2026-10-28", "title": "美联储 FOMC 议息", "type": "fomc", "importance": "高"},
+    {"date": "2026-12-09", "title": "美联储 FOMC 议息(含点阵图)", "type": "fomc", "importance": "高"},
+
+    {"date": "2026-03-05", "title": "全国两会开幕(政策预期)", "type": "meeting", "importance": "高"},
+    {"date": "2026-12-15", "title": "中央经济工作会议(定调次年)", "type": "meeting", "importance": "高"},
+
+    {"date": "2026-04-30", "title": "一季报披露截止", "type": "earnings_window", "importance": "高"},
+    {"date": "2026-08-31", "title": "半年报披露截止", "type": "earnings_window", "importance": "高"},
+    {"date": "2026-10-31", "title": "三季报披露截止", "type": "earnings_window", "importance": "高"},
+    {"date": "2027-04-30", "title": "年报披露截止", "type": "earnings_window", "importance": "高"},
+
+    {"recurring": "monthly", "day": 9, "title": "CPI/PPI 数据发布(月初)", "type": "cpi", "importance": "中"},
+    {"recurring": "monthly", "day": 15, "title": "MLF 续作 / 经济数据集中发布", "type": "cpi", "importance": "中"},
+    {"recurring": "monthly", "day": 20, "title": "LPR 报价", "type": "lpr", "importance": "中"}
+  ]
+}

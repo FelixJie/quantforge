@@ -59,6 +59,10 @@ function minuteSlot(hhmm) {
   return SESSION_MINUTES
 }
 
+/* 同花顺式迷你分时：
+   ① 昨收基准虚线 ② 价格线(按当日红涨绿跌) ③ 均价黄线(有 avg 数据才画)
+   ④ 两色渐变面积——基准线上方洇红、下方洇绿(clip 分区填色)
+   ⑤ 最新价小圆点带光晕 */
 function drawChart() {
   if (!canvas.value || !props.data || props.data.length < 2) return
 
@@ -76,23 +80,31 @@ function drawChart() {
   ctx.clearRect(0, 0, props.width, props.height)
 
   const closes = data.map(d => d.close)
+  const avgs = data.map(d => (d.avg != null && Number.isFinite(d.avg)) ? d.avg : null)
+  const hasAvg = avgs.some(a => a != null)
   // 基准价：优先昨收，否则用首点。用于着色 + 基准线，并纳入纵轴范围。
   const base = props.preClose != null && Number.isFinite(props.preClose)
     ? props.preClose
     : closes[0]
-  const min = Math.min(...closes, base)
-  const max = Math.max(...closes, base)
+  const allVals = hasAvg ? [...closes, ...avgs.filter(a => a != null), base] : [...closes, base]
+  const min = Math.min(...allVals)
+  const max = Math.max(...allVals)
   const range = max - min || 1
+  // 上下各留 6% 余量,避免最高点贴边被裁
+  const pad = range * 0.08
 
   // 颜色：相对昨收的涨跌
   const last = closes[closes.length - 1]
   const isDown = props.color === 'green' || (!props.color && last < base)
   const lineColor = isDown ? '#16a34a' : '#dc2626'
-  const fillTop = isDown ? 'rgba(34, 197, 94, 0.22)' : 'rgba(239, 68, 68, 0.22)'
+  const upTint = 'rgba(220, 38, 38, 0.16)'
+  const dnTint = 'rgba(22, 163, 74, 0.15)'
 
-  const padding = 2
+  const padding = 3
   const chartWidth = props.width - padding * 2
   const chartHeight = props.height - padding * 2
+  const top = padding + pad / (range + pad * 2) * chartHeight
+  const bottom = padding + chartHeight - pad / (range + pad * 2) * chartHeight
 
   // X 坐标：分时模式按交易日分钟定位(固定满日宽度)，否则等距铺满
   const xAt = (d, i) => {
@@ -102,52 +114,95 @@ function drawChart() {
     }
     return padding + (i / (data.length - 1)) * chartWidth
   }
-  const yAt = (c) => padding + chartHeight - ((c - min) / range) * chartHeight
+  const yAt = (c) => top + (1 - (c - min + pad) / (range + pad * 2)) * (bottom - top)
 
   // 基准线(昨收) —— 一条淡淡的水平虚线
   const baseY = yAt(base)
   ctx.save()
   ctx.beginPath()
-  ctx.setLineDash([2, 2])
+  ctx.setLineDash([3, 3])
   ctx.moveTo(padding, baseY)
   ctx.lineTo(padding + chartWidth, baseY)
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)'
+  ctx.strokeStyle = 'rgba(100, 116, 139, 0.40)'
   ctx.lineWidth = 1
   ctx.stroke()
   ctx.restore()
 
-  // 填充区域(线下到底)
-  ctx.beginPath()
+  // 价格/均价路径(均价断点分段)
+  const pricePath = () => {
+    ctx.beginPath()
+    data.forEach((d, i) => {
+      const x = xAt(d, i), y = yAt(d.close)
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+    })
+  }
+  const segs = []
+  let cur = null
   data.forEach((d, i) => {
-    const x = xAt(d, i)
-    const y = yAt(d.close)
-    if (i === 0) ctx.moveTo(x, y)
-    else ctx.lineTo(x, y)
+    if (avgs[i] != null) {
+      if (!cur) cur = []
+      cur.push([xAt(d, i), yAt(avgs[i])])
+    } else if (cur) { segs.push(cur); cur = null }
   })
+  if (cur) segs.push(cur)
+
+  // 两色渐变面积：以基准线为界,上方洇红 / 下方洇绿(先建面积路径,再用 clip 分区填)
+  pricePath()
   const lastX = xAt(data[data.length - 1], data.length - 1)
   const firstX = xAt(data[0], 0)
   ctx.lineTo(lastX, padding + chartHeight)
   ctx.lineTo(firstX, padding + chartHeight)
   ctx.closePath()
-  const grad = ctx.createLinearGradient(0, padding, 0, padding + chartHeight)
-  grad.addColorStop(0, fillTop)
-  grad.addColorStop(1, 'rgba(0, 0, 0, 0)')
-  ctx.fillStyle = grad
-  ctx.fill()
+  ctx.save()
+  ctx.clip()
+  // 基准线上方 → 红系渐变
+  if (baseY > padding) {
+    const gUp = ctx.createLinearGradient(0, padding, 0, baseY)
+    gUp.addColorStop(0, upTint); gUp.addColorStop(1, 'rgba(220, 38, 38, 0.02)')
+    ctx.fillStyle = gUp
+    ctx.fillRect(padding, padding, chartWidth, baseY - padding)
+  }
+  // 基准线下方 → 绿系渐变
+  if (baseY < padding + chartHeight) {
+    const gDn = ctx.createLinearGradient(0, baseY, 0, padding + chartHeight)
+    gDn.addColorStop(0, 'rgba(22, 163, 74, 0.02)'); gDn.addColorStop(1, dnTint)
+    ctx.fillStyle = gDn
+    ctx.fillRect(padding, baseY, chartWidth, padding + chartHeight - baseY)
+  }
+  ctx.restore()
 
-  // 折线
-  ctx.beginPath()
-  data.forEach((d, i) => {
-    const x = xAt(d, i)
-    const y = yAt(d.close)
-    if (i === 0) ctx.moveTo(x, y)
-    else ctx.lineTo(x, y)
-  })
+  // 价格折线(圆角收边)
+  pricePath()
   ctx.strokeStyle = lineColor
-  ctx.lineWidth = 1.25
+  ctx.lineWidth = 1.4
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
   ctx.stroke()
+
+  // 均价线(同花顺标志性的黄线)
+  if (hasAvg) {
+    ctx.save()
+    ctx.strokeStyle = '#e8a825'
+    ctx.lineWidth = 1
+    ctx.lineJoin = 'round'
+    for (const seg of segs) {
+      ctx.beginPath()
+      seg.forEach(([x, y], i) => { if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y) })
+      ctx.stroke()
+    }
+    ctx.restore()
+  }
+
+  // 最新价光点
+  const ly = yAt(last)
+  ctx.beginPath()
+  ctx.arc(lastX, ly, 4.5, 0, Math.PI * 2)
+  ctx.fillStyle = isDown ? 'rgba(22, 163, 74, 0.18)' : 'rgba(220, 38, 38, 0.18)'
+  ctx.fill()
+  ctx.beginPath()
+  ctx.arc(lastX, ly, 1.8, 0, Math.PI * 2)
+  ctx.fillStyle = lineColor
+  ctx.fill()
 }
 
 watch(() => props.data, () => {

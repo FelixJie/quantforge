@@ -110,6 +110,9 @@
       <div class="mom-hint text-3">规则评分(MACD/RSI/动量/量能)+ATR锚定，仅供参考</div>
     </div>
 
+    <!-- 资金流向·当日四维（暗盘/明盘 流入流出） -->
+    <CapitalFlow4Panel :symbol="symbol" />
+
     <!-- ══ 风险预警 + 目标价分析 ══ -->
     <div class="rt-row" v-if="mom">
       <!-- 风险预警 -->
@@ -204,10 +207,30 @@
 
     <!-- ══ 图表 ══ -->
     <div class="chart-card card">
+      <!-- 同花顺式图例条:默认显示最新一根;十字线悬停时跟随联动 -->
+      <div v-if="!loadingBars && strip.date" class="ths-strip">
+        <span class="ts-date">{{ strip.date }}</span>
+        <template v-if="period !== 'fenshi'">
+          <span class="ts-item">开 <b :class="strip.oc">{{ strip.open }}</b></span>
+          <span class="ts-item">高 <b class="up">{{ strip.high }}</b></span>
+          <span class="ts-item">低 <b class="down">{{ strip.low }}</b></span>
+          <span class="ts-item">收 <b :class="strip.c">{{ strip.close }}</b></span>
+          <span class="ts-item">幅 <b :class="strip.c">{{ strip.chg }}</b></span>
+          <span class="ts-item" v-if="strip.vol">量 <b>{{ strip.vol }}</b></span>
+          <span class="ts-item" v-if="strip.amt">额 <b>{{ strip.amt }}</b></span>
+        </template>
+        <template v-else>
+          <span class="ts-item">价 <b :class="strip.c">{{ strip.close }}</b></span>
+          <span class="ts-item">幅 <b :class="strip.c">{{ strip.chg }}</b></span>
+          <span class="ts-item">均 <b class="ts-avg">{{ strip.avg }}</b></span>
+          <span class="ts-item" v-if="strip.vol">量 <b>{{ strip.vol }}</b></span>
+        </template>
+        <span v-for="m in strip.mas" :key="m.label" class="ts-ma" :style="{ color: m.color }">{{ m.label }} {{ m.val }}</span>
+      </div>
       <div v-if="loadingBars" class="chart-loading"><span class="spinner"></span><span class="text-2">加载{{ periodLabel }}…</span></div>
       <template v-else>
-        <v-chart v-if="period === 'fenshi'" :option="fenshiOption" autoresize :style="{ height: chartHeight + 'px' }" />
-        <v-chart v-else :option="klineOption" autoresize :style="{ height: chartHeight + 'px' }" @datazoom="onZoom" />
+        <v-chart v-if="period === 'fenshi'" :option="fenshiOption" autoresize :style="{ height: chartHeight + 'px' }" @updateAxisPointer="onAxisPointer" @globalout="onAxisReset" />
+        <v-chart v-else :option="klineOption" autoresize :style="{ height: chartHeight + 'px' }" @datazoom="onZoom" @click="onKlineClick" @updateAxisPointer="onAxisPointer" @globalout="onAxisReset" />
         <div v-if="!loadingBars && !bars.length" class="chart-empty">暂无{{ periodLabel }}数据</div>
       </template>
     </div>
@@ -261,7 +284,8 @@
     <!-- 机构荐股 -->
     <div v-show="infoTab === 'reports'" class="info-pane">
       <div v-if="loadingReports" class="card loading-card"><span class="spinner"></span><span class="text-2">加载机构研报...</span></div>
-      <template v-else-if="repSummary?.count">
+      <template v-else>
+      <template v-if="repSummary?.count">
         <!-- 概览：篇数 + 最高评级 + 评级分布 -->
         <div class="section-card card">
           <div class="rep-head">
@@ -312,8 +336,8 @@
                 <span class="rep-caret">{{ expanded === r.info_code ? '▾' : '▸' }}</span>
                 <span :class="['rep-rating', ratingCls(r.rating)]">{{ r.rating || '—' }}</span>
                 <span class="rep-title">{{ r.title }}</span>
-                <span class="rep-org">{{ r.org }}</span>
-                <span class="rep-tp" v-if="r.target_price">目标 {{ r.target_price }}</span>
+                <span class="rep-org hide-mobile">{{ r.org }}</span>
+                <span class="rep-tp hide-mobile" v-if="r.target_price">目标 {{ r.target_price }}</span>
                 <span class="rep-date mono">{{ r.publish_date }}</span>
               </div>
               <div v-if="expanded === r.info_code" class="rep-body">
@@ -332,6 +356,23 @@
         </div>
       </template>
       <div v-else class="card empty-card"><span class="text-3">暂无机构研报覆盖（小盘股常无机构覆盖）</span></div>
+
+      <!-- 相关调研纪要（知识星球·机构荐股博文，点击跳机构荐股页）-->
+      <div class="section-card card" v-if="blogMentions.length">
+        <div class="section-title">相关调研纪要 <span class="text-3" style="font-weight:400">近一年提及本股 {{ blogMentionsCount }} 篇</span></div>
+        <div class="memo-list">
+          <a v-for="m in blogMentions" :key="m.post_id" class="memo-row"
+             :href="memoLink(m)" target="_blank" rel="noopener" title="在机构荐股页查看该纪要">
+            <div class="memo-head">
+              <span v-if="m.org" class="memo-org">{{ m.org }}</span>
+              <span class="memo-title">{{ m.title || '调研纪要' }}</span>
+              <span class="memo-date mono">{{ m.date }}</span>
+            </div>
+            <div v-if="m.snippet" class="memo-snippet text-3">{{ m.snippet }}</div>
+          </a>
+        </div>
+      </div>
+    </template>
     </div>
 
     <!-- 消息面 -->
@@ -377,6 +418,30 @@
       </div>
     </div>
   </div>
+
+  <!-- ══ 历史分时弹窗：点击日K柱查看那天分时 ══ -->
+  <Teleport to="body">
+    <div v-if="histFenshi.show" class="hf-overlay" @click.self="closeHistFenshi">
+      <div class="hf-modal">
+        <div class="hf-head">
+          <span class="hf-title mono">{{ symbol }}</span>
+          <span class="hf-date mono">{{ histFenshi.date }}</span>
+          <span v-if="hfSummary" :class="['hf-chg', 'mono', hfSummary.up ? 'up' : 'down']">
+            收 {{ hfSummary.last }} ({{ hfSummary.up ? '+' : '' }}{{ hfSummary.chg.toFixed(2) }}%)
+          </span>
+          <span v-if="!histFenshi.loading && histFenshi.points.length" class="hf-klt">{{ histFenshi.klt === 1 ? '1分钟' : '5分钟' }}</span>
+          <button class="hf-close" @click="closeHistFenshi" title="关闭">×</button>
+        </div>
+        <div class="hf-body">
+          <div v-if="histFenshi.loading" class="hf-loading"><span class="spinner"></span><span class="text-2">加载分时…</span></div>
+          <template v-else>
+            <div v-if="!histFenshi.points.length" class="hf-empty">该日无分时数据（仅最近约7个交易日可查）</div>
+            <v-chart v-else :option="histFenshiOption" autoresize class="hf-canvas" />
+          </template>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <script setup>
@@ -384,9 +449,14 @@ import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import VChart from '../charts'
 import axios from 'axios'
 import { marked } from 'marked'
+import { useRoute } from 'vue-router'
 import * as TA from '../utils/indicators.js'
+import CapitalFlow4Panel from './CapitalFlow4Panel.vue'
 
 marked.setOptions({ breaks: true, gfm: true })
+
+// 自选股「纪要」徽标等深链 ?tab=reports 时，首屏直停在「机构荐股」Tab。
+const route = useRoute()
 
 // mermaid(~含 cytoscape/katex 等数百KB)按需加载：只有当研报里真出现
 // mermaid 代码块时才动态拉库并初始化一次，避免撑大 StockPage 首包。
@@ -420,11 +490,12 @@ const PERIODS = [
   { key: 'm5', label: '5分' }, { key: 'm15', label: '15分' },
   { key: 'm30', label: '30分' }, { key: 'm60', label: '60分' },
 ]
+// 均线配色对齐同花顺经典:MA5 黄 / MA10 蓝 / MA20 紫 / MA60 绿
 const OVERLAYS = [
-  { key: 'ma5', label: 'MA5', color: '#b45309', fn: b => TA.MA(TA.closes(b), 5) },
-  { key: 'ma10', label: 'MA10', color: '#16a34a', fn: b => TA.MA(TA.closes(b), 10) },
-  { key: 'ma20', label: 'MA20', color: '#2563eb', fn: b => TA.MA(TA.closes(b), 20) },
-  { key: 'ma60', label: 'MA60', color: '#7c3aed', fn: b => TA.MA(TA.closes(b), 60) },
+  { key: 'ma5', label: 'MA5', color: '#e8a825', fn: b => TA.MA(TA.closes(b), 5) },
+  { key: 'ma10', label: 'MA10', color: '#5478c4', fn: b => TA.MA(TA.closes(b), 10) },
+  { key: 'ma20', label: 'MA20', color: '#b45cc8', fn: b => TA.MA(TA.closes(b), 20) },
+  { key: 'ma60', label: 'MA60', color: '#3aa272', fn: b => TA.MA(TA.closes(b), 60) },
   { key: 'ema12', label: 'EMA12', color: '#db2777', fn: b => TA.EMA(TA.closes(b), 12) },
   { key: 'ema26', label: 'EMA26', color: '#0891b2', fn: b => TA.EMA(TA.closes(b), 26) },
   { key: 'boll', label: 'BOLL', color: '#9333ea' },
@@ -484,7 +555,10 @@ const subs = ref(LS.get('sa_subs', DEFAULTS.subs))
 const fsSubs = ref(LS.get('sa_fssubs', DEFAULTS.fsSubs))
 const metricKeys = ref(LS.get('sa_metrics', DEFAULTS.metrics))
 const overlayPicker = ref(false), subPicker = ref(false), metricPicker = ref(false)
-const infoTab = ref('fundamental')
+const infoTab = ref((() => {
+  const q = String(route.query.tab || '')
+  return INFO_TABS.some(t => t.key === q) ? q : 'fundamental'
+})())
 
 // 机构荐股（研报）
 const reports = ref([])
@@ -492,6 +566,8 @@ const repSummary = ref(null)
 const loadingReports = ref(false)
 const expanded = ref(null)            // 当前展开的研报 info_code
 const reportText = ref({})            // info_code -> { loading, text, pdf_url }
+const blogMentions = ref([])          // 相关调研纪要（机构荐股博文）
+const blogMentionsCount = ref(0)      // 近一年真实提及篇数（与自选股徽标同口径）
 
 function setPeriod(p) { period.value = p; LS.set('sa_period', p); loadBars() }
 function toggleOverlay(k) { overlays.value = overlays.value.includes(k) ? overlays.value.filter(x => x !== k) : [...overlays.value, k]; LS.set('sa_overlays', overlays.value) }
@@ -646,6 +722,17 @@ async function loadReports() {
     repSummary.value = sumRes.data || {}
   } catch { reports.value = []; repSummary.value = {} }
   finally { loadingReports.value = false }
+  // 相关调研纪要（机构荐股博文）— 失败不影响研报展示
+  try {
+    const { data } = await axios.get(`/api/research/blog-mentions/${code}`)
+    blogMentions.value = data.mentions || []
+    blogMentionsCount.value = data.count ?? (data.mentions?.length || 0)
+  } catch { blogMentions.value = []; blogMentionsCount.value = 0 }
+}
+// 跳转到「机构荐股」页并按股名检索，定位到对应纪要
+function memoLink(m) {
+  const q = overview.value?.name || ''
+  return `/blog?q=${encodeURIComponent(q)}&post=${encodeURIComponent(m.post_id || '')}`
 }
 async function toggleReport(infoCode) {
   if (!infoCode) return
@@ -670,11 +757,198 @@ function switchInfo(t) {
 
 function onZoom(e) { if (e?.batch?.[0]) zoomStart.value = e.batch[0].start }
 
+// ── 历史分时弹窗：点击日K柱查看那天分时（腾讯分钟K线转换，仅最近~7天有数据） ──
+const histFenshi = ref({ show: false, loading: false, date: null, points: [], pre_close: null, klt: 5 })
+
+function onKlineClick(p) {
+  if (p?.seriesType !== 'candlestick' || p?.seriesName !== 'K') return
+  const bar = bars.value[p.dataIndex]
+  const d = bar?.date || bar?.datetime
+  if (!d) return
+  // 昨收(基准价)取前一根日K收盘，首根用开盘兜底；前端已有数据无需后端返回
+  openHistFenshi(String(d).slice(0, 10), bars.value[p.dataIndex - 1]?.close ?? bar.open)
+}
+
+async function openHistFenshi(date, preClose) {
+  histFenshi.value = { show: true, loading: true, date, points: [], pre_close: preClose ?? null, klt: 5 }
+  try {
+    const r = await axios.get(`/api/market/minute/${props.symbol}`, { params: { date } })
+    const src = r.data.source || ''
+    histFenshi.value = { show: true, loading: false, date, points: r.data.points || [],
+      pre_close: preClose ?? null, klt: src.includes('m1') ? 1 : 5 }
+  } catch {
+    histFenshi.value = { show: true, loading: false, date, points: [], pre_close: preClose ?? null, klt: 5 }
+  }
+}
+function closeHistFenshi() { histFenshi.value.show = false }
+
+const hfSummary = computed(() => {
+  const pts = histFenshi.value.points
+  if (!pts.length) return null
+  const base = histFenshi.value.pre_close || pts[0]?.price || 0
+  const last = pts[pts.length - 1].price
+  const chg = base ? (last - base) / base * 100 : 0
+  return { last, chg, up: chg >= 0 }
+})
+
+// 历史分时图：主图(价+均价+昨收线) + 量副图，横轴固定完整交易日，未到/缺失填 null
+const histFenshiOption = computed(() => {
+  const raw = histFenshi.value.points
+  if (!raw.length) return {}
+  const base = histFenshi.value.pre_close || raw[0]?.price || 0
+  const fullTimes = TA.fullTradeMinutes()
+  const fullSet = new Set(fullTimes.map(t => t.replace(':', '')))
+  const pts = raw.filter(p => fullSet.has((p.time || '').replace(':', '')))
+  if (!pts.length) return {}
+  const times = pts.map(p => p.time)
+  const align = arr => TA.alignToMinutes(times, arr, fullTimes)
+  const prices = pts.map(p => p.price)
+  const avgs = pts.map(p => p.avg)
+  const pricesF = align(prices), avgsF = align(avgs)
+  const isUp = (prices[prices.length - 1] ?? base) >= base
+  const range = Math.max(...prices.map(p => Math.abs(p - base)), base * 0.001)
+  const main = isUp ? UP : DOWN
+
+  return {
+    backgroundColor: BG, animation: false,
+    tooltip: { trigger: 'axis', axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }] },
+      backgroundColor: '#fff', borderColor: GRID, textStyle: { color: '#1e293b', fontSize: 11 },
+      formatter: ps => {
+        const pp = ps.find(x => x.seriesName === '价格'); if (!pp || pp.value == null) return ''
+        const c = (pp.value - base) / base * 100
+        let h = `${pp.name}<br/>价 <b style="color:${pp.value >= base ? UP : DOWN}">${pp.value}</b> (${c >= 0 ? '+' : ''}${c.toFixed(2)}%)`
+        h += `<br/>均 <b style="color:#b45309">${ps.find(x => x.seriesName === '均价')?.value ?? '-'}</b>`
+        return h
+      } },
+    axisPointer: { link: [{ xAxisIndex: 'all' }] },
+    grid: [
+      { left: 56, right: 56, top: 12, height: '62%' },
+      { left: 56, right: 56, top: '78%', height: '14%' },
+    ],
+    xAxis: [
+      { type: 'category', data: fullTimes, gridIndex: 0, boundaryGap: false,
+        axisLabel: { show: false }, axisLine: { lineStyle: { color: GRID } } },
+      { type: 'category', data: fullTimes, gridIndex: 1, boundaryGap: false,
+        axisLabel: { color: AXIS, fontSize: 9 }, axisLine: { lineStyle: { color: GRID } } },
+    ],
+    yAxis: [
+      { scale: false, min: +(base - range).toFixed(2), max: +(base + range).toFixed(2), gridIndex: 0,
+        splitLine: { lineStyle: { color: GRID } }, axisLabel: { color: AXIS, fontSize: 10 } },
+      { scale: true, gridIndex: 1, splitNumber: 2, splitLine: { show: false },
+        axisLabel: { color: AXIS, fontSize: 9 }, axisLine: { show: false } },
+    ],
+    series: [
+      { name: '价格', type: 'line', data: pricesF, xAxisIndex: 0, yAxisIndex: 0, showSymbol: false,
+        connectNulls: false, lineStyle: { color: main, width: 1.3 },
+        areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: main + '33' }, { offset: 1, color: main + '00' }] } },
+        markLine: { silent: true, symbol: 'none', lineStyle: { color: '#cbd5e1' }, data: [{ yAxis: base }],
+          label: { formatter: `昨收 ${base}`, color: AXIS, fontSize: 9, position: 'insideStartTop' } } },
+      { name: '均价', type: 'line', data: avgsF, xAxisIndex: 0, yAxisIndex: 0, showSymbol: false,
+        connectNulls: false, lineStyle: { color: '#b45309', width: 1 } },
+      { name: '量', type: 'bar', data: align(pts.map(p => p.volume)), xAxisIndex: 1, yAxisIndex: 1,
+        itemStyle: { color: p => { const v = pricesF[p.dataIndex]; return v == null ? GRID : (v >= base ? UP + '99' : DOWN + '99') } } },
+    ],
+  }
+})
+
 // ── 图表高度（主图 + 副图栈）─────────────────────────────────
 const chartHeight = computed(() => {
   if (period.value === 'fenshi') return 360
   return 380 + subs.value.length * 110
 })
+
+// ── 同花顺式图例条（strip）：十字线联动 + 默认最新一根 ──────────
+const strip = ref({ date: '', open: '--', high: '--', low: '--', close: '--', chg: '--', vol: '', amt: '', avg: '--', c: '', oc: '', mas: [] })
+
+// 启用的可算值均线(MA/EMA),供图例条随十字线取值
+const stripMASpec = computed(() =>
+  OVERLAYS.filter(o => o.fn && overlays.value.includes(o.key))
+    .map(o => ({ label: o.label, color: o.color, key: o.key })))
+
+const maCache = computed(() => {
+  const b = bars.value
+  if (!b.length || period.value === 'fenshi') return {}
+  const out = {}
+  for (const o of OVERLAYS) if (o.fn) out[o.key] = o.fn(b)
+  return out
+})
+
+// 分时图例数据(完整轴对齐后缓存,十字线按轴 index 取值)
+const fsStripData = ref(null)
+
+function setStripK(idx) {
+  const b = bars.value
+  if (!b.length) { strip.value = { ...strip.value, date: '' }; return }
+  const i = idx < 0 ? b.length - 1 : Math.max(0, Math.min(idx, b.length - 1))
+  const x = b[i]
+  const base = b[i - 1]?.close ?? x.open
+  const chg = base ? (x.close - base) / base * 100 : 0
+  const c = x.close >= base ? 'up' : 'down'
+  const oc = x.close >= x.open ? 'up' : 'down'
+  const mas = stripMASpec.value
+    .filter(o => Array.isArray(maCache.value[o.key]))
+    .map(o => ({ label: o.label, color: o.color, val: fmtNum(maCache.value[o.key]?.[i]) }))
+  strip.value = {
+    date: x.date || x.datetime,
+    open: fmtPrice(x.open), high: fmtPrice(x.high), low: fmtPrice(x.low), close: fmtPrice(x.close),
+    chg: (chg >= 0 ? '+' : '') + chg.toFixed(2) + '%',
+    c, oc, mas,
+    vol: x.volume ? fmtVol(x.volume) : '',
+    amt: x.amount ? fmtAmt(x.amount) : '',
+    avg: '--',
+  }
+}
+
+function buildFsStripData() {
+  const raw = fenshi.value.points
+  if (!raw.length) { fsStripData.value = null; return }
+  const base = fenshi.value.pre_close || raw[0]?.price || 0
+  const fullTimes = TA.fullTradeMinutes()
+  const fullSet = new Set(fullTimes.map(t => t.replace(':', '')))
+  const pts = raw.filter(p => fullSet.has((p.time || '').replace(':', '')))
+  fsStripData.value = { pts, fullTimes, base }
+}
+
+function setStripF(idx) {
+  const d = fsStripData.value
+  if (!d || !d.pts.length) { strip.value = { ...strip.value, date: '' }; return }
+  // 接口时间可能是 "0930" 而轴刻度是 "09:30",统一去掉冒号再比对
+  const want = String(d.fullTimes[idx] ?? '').replace(':', '')
+  const p = idx < 0
+    ? d.pts[d.pts.length - 1]
+    : d.pts.find(q => String(q.time || '').replace(':', '') === want)
+  if (!p) return   // 未到/缺失时刻:保留上一刻显示,不清空
+  const chg = d.base ? (p.price - d.base) / d.base * 100 : 0
+  strip.value = {
+    date: p.time,
+    open: '--', high: '--', low: '--',
+    close: fmtPrice(p.price),
+    chg: (chg >= 0 ? '+' : '') + chg.toFixed(2) + '%',
+    c: p.price >= d.base ? 'up' : 'down',
+    oc: '',
+    mas: [],
+    vol: p.volume ? fmtVol(p.volume) : '',
+    amt: '',
+    avg: fmtNum(p.avg),
+  }
+}
+
+function onAxisPointer(params) {
+  try {
+    const info = params?.axesInfo?.find(a => a.axisDim === 'x')
+    if (info == null || info.value == null) return
+    const idx = Math.round(info.value)
+    period.value === 'fenshi' ? setStripF(idx) : setStripK(idx)
+  } catch {}
+}
+function onAxisReset() { period.value === 'fenshi' ? setStripF(-1) : setStripK(-1) }
+
+// bars/周期/主图叠加变化时重置图例条为最新一根
+watch(() => [bars.value.length, period.value, overlays.value.join(',')],
+  () => {
+    if (period.value === 'fenshi') { buildFsStripData(); setStripF(-1) }
+    else setStripK(-1)
+  }, { immediate: true })
 
 // ── K线主图 + 副图 ─────────────────────────────────────────────
 const klineOption = computed(() => {
@@ -683,21 +957,49 @@ const klineOption = computed(() => {
   const dates = b.map(x => x.date || x.datetime)
   const candle = b.map(x => [x.open, x.close, x.low, x.high])
 
-  // 布局：主图 + N 个副图
+  // 最新价虚线 + 右端价格牌(同花顺式,颜色随当日方向)
+  const lastBar = b[b.length - 1]
+  const lastBase = b[b.length - 2]?.close ?? lastBar.open
+  const lastDir = lastBar.close >= lastBase ? UP : DOWN
+
+  // 布局：主图 + N 个副图；价格轴靠右(同花顺式)
   const nSub = subs.value.length
   const topPad = 8, bottomPad = 42, gap = 2
   const mainH = nSub ? 56 : 78          // 百分比
   const subH = nSub ? (100 - mainH - 8) / nSub : 0
-  const grids = [{ left: 56, right: 16, top: `${topPad}px`, height: `${mainH}%` }]
+  const grids = [{ left: 10, right: 58, top: `${topPad}px`, height: `${mainH}%` }]
   const xAxes = [{ type: 'category', data: dates, gridIndex: 0, boundaryGap: true,
+    axisTick: { show: false },
     axisLine: { lineStyle: { color: GRID } }, axisLabel: { show: nSub === 0, color: AXIS, fontSize: 10 } }]
-  const yAxes = [{ scale: true, gridIndex: 0, splitLine: { lineStyle: { color: GRID } },
-    axisLabel: { color: AXIS, fontSize: 10 }, axisLine: { show: false } }]
+  const yAxes = [{ scale: true, gridIndex: 0, position: 'right',
+    splitLine: { lineStyle: { color: GRID } },
+    axisLabel: { color: AXIS, fontSize: 10, fontFamily: 'DIN Alternate, Bahnschrift, sans-serif' }, axisLine: { show: false } }]
+
+  // 全区间最高/最低价标注(同花顺式小字标记)
+  let hiIdx = 0, loIdx = 0
+  b.forEach((x, i) => {
+    if (x.high > b[hiIdx].high) hiIdx = i
+    if (x.low < b[loIdx].low) loIdx = i
+  })
+  const hiLo = [
+    { coord: [hiIdx, b[hiIdx].high], symbol: 'circle', symbolSize: 0.1,
+      label: { show: true, formatter: () => fmtPrice(b[hiIdx].high), position: 'top', color: UP, fontSize: 10, fontWeight: 700, fontFamily: 'DIN Alternate, Bahnschrift, sans-serif' } },
+    { coord: [loIdx, b[loIdx].low], symbol: 'circle', symbolSize: 0.1,
+      label: { show: true, formatter: () => fmtPrice(b[loIdx].low), position: 'bottom', color: DOWN, fontSize: 10, fontWeight: 700, fontFamily: 'DIN Alternate, Bahnschrift, sans-serif' } },
+  ]
+  const mp = momentumMarkPoint(b)
+  const markPointData = mp ? [...mp.data, ...hiLo] : hiLo
 
   const series = [{
     name: 'K', type: 'candlestick', data: candle, xAxisIndex: 0, yAxisIndex: 0,
     itemStyle: { color: UP, color0: DOWN, borderColor: UP, borderColor0: DOWN },
-    markPoint: momentumMarkPoint(b),
+    markPoint: { data: markPointData, silent: true },
+    markLine: { silent: true, symbol: 'none', animation: false,
+      lineStyle: { color: lastDir, type: 'dashed', width: 1, opacity: 0.55 },
+      data: [{ yAxis: lastBar.close,
+        label: { formatter: () => fmtPrice(lastBar.close), position: 'insideEndTop',
+          backgroundColor: lastDir, color: '#fff', padding: [1.5, 5], borderRadius: 3,
+          fontSize: 10, fontFamily: 'DIN Alternate, Bahnschrift, sans-serif', distance: 4 } }] },
   }]
 
   // 主图叠加
@@ -720,26 +1022,41 @@ const klineOption = computed(() => {
   subs.value.forEach((sk, i) => {
     const gi = i + 1
     const top = topPad + mainH + 4 + i * (subH + 1)
-    grids.push({ left: 56, right: 16, top: `${top}%`, height: `${subH}%` })
+    grids.push({ left: 10, right: 58, top: `${top}%`, height: `${subH}%` })
     xAxes.push({ type: 'category', data: dates, gridIndex: gi, boundaryGap: true,
+      axisTick: { show: false },
       axisLine: { lineStyle: { color: GRID } },
       axisLabel: { show: i === nSub - 1, color: AXIS, fontSize: 10 } })
     const isLast = i === nSub - 1
-    yAxes.push({ scale: true, gridIndex: gi, splitNumber: 2,
+    yAxes.push({ scale: true, gridIndex: gi, position: 'right', splitNumber: 2,
       splitLine: { show: false }, axisLabel: { color: AXIS, fontSize: 9 }, axisLine: { show: false } })
     addSub(sk, gi, series, b)
   })
 
   return {
     backgroundColor: BG, animation: false,
-    tooltip: { trigger: 'axis', axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }] },
-      backgroundColor: '#fff', borderColor: GRID, textStyle: { color: '#1e293b', fontSize: 11 },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }],
+        lineStyle: { color: '#b6c2d6' }, crossStyle: { color: '#b6c2d6' },
+        label: { backgroundColor: '#3d4a63', fontSize: 10 } },
+      backgroundColor: 'rgba(255,255,255,0.96)', borderColor: '#e8ecf3', borderWidth: 1,
+      padding: [7, 10],
+      textStyle: { color: '#17233d', fontSize: 11 },
+      extraCssText: 'box-shadow: 0 4px 14px rgba(23,32,54,0.12); border-radius: 6px;',
       formatter: klineTooltip },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
     grid: grids, xAxis: xAxes, yAxis: yAxes,
     dataZoom: [
       { type: 'inside', xAxisIndex: xAxes.map((_, i) => i), start: zoomStart.value, end: 100 },
-      { type: 'slider', xAxisIndex: xAxes.map((_, i) => i), height: 16, bottom: 6, start: zoomStart.value, end: 100 },
+      { type: 'slider', xAxisIndex: xAxes.map((_, i) => i), height: 15, bottom: 5, start: zoomStart.value, end: 100,
+        borderColor: '#e8ecf3', backgroundColor: 'transparent',
+        fillerColor: 'rgba(37,99,235,0.07)',
+        handleStyle: { color: '#fff', borderColor: '#9fb0cc' },
+        moveHandleStyle: { color: '#c9d5e8' },
+        emphasis: { handleStyle: { borderColor: '#2563eb' }, moveHandleStyle: { color: '#2563eb' } },
+        dataBackground: { lineStyle: { color: '#dfe6f2' }, areaStyle: { color: 'rgba(37,99,235,0.05)' } },
+        selectedDataBackground: { lineStyle: { color: '#2563eb' }, areaStyle: { color: 'rgba(37,99,235,0.10)' } },
+        textStyle: { color: '#74839f', fontSize: 9 },
+        brushSelect: false },
     ],
     series,
   }
@@ -780,13 +1097,16 @@ function klineTooltip(ps) {
 function addSub(key, gi, series, b) {
   if (key === 'vol') {
     series.push({ name: '量', type: 'bar', xAxisIndex: gi, yAxisIndex: gi, data: b.map(x => x.volume),
-      itemStyle: { color: p => (b[p.dataIndex].close >= b[p.dataIndex].open) ? UP + '99' : DOWN + '99' } })
+      barWidth: '62%',
+      itemStyle: { color: p => (b[p.dataIndex].close >= b[p.dataIndex].open) ? UP + 'aa' : DOWN + 'aa' } })
+    // 5日均量参考线(同花顺式灰色细线)
+    series.push(line('量MA5', TA.MA(b.map(x => x.volume), 5), '#9aa6ba', gi, gi))
   } else if (key === 'macd') {
     const m = TA.MACD(TA.closes(b))
     series.push({ name: 'MACD', type: 'bar', xAxisIndex: gi, yAxisIndex: gi, data: m.hist,
       itemStyle: { color: p => p.value >= 0 ? UP : DOWN } })
-    series.push(line('DIF', m.dif, '#2563eb', gi, gi))
-    series.push(line('DEA', m.dea, '#b45309', gi, gi))
+    series.push(line('DIF', m.dif, '#5478c4', gi, gi))
+    series.push(line('DEA', m.dea, '#e8a825', gi, gi))
   } else if (key === 'kdj') {
     const k = TA.KDJ(b)
     series.push(line('K', k.k, '#2563eb', gi, gi))
@@ -853,18 +1173,20 @@ function momentumScoreByDate(b) {
 // ── 分时图 ─────────────────────────────────────────────────────
 // 分时副图：MACD 基于价格序列；分时量比=当前分钟量/当日累计均量(简化口径，
 // 真5日同时刻量比需分时历史落库，成本高)；均价偏离=(价-均价)/均价。
-function _fenshiSubData(key, pts, prices, avgs, base) {
+function _fenshiSubData(key, pts, prices, avgs, base, align, pricesF) {
+  // data 经 align 对齐到完整交易日轴(缺/未到填 null)；line 用 connectNulls:false 在 null 处断开。
+  // 柱状图 color 按对齐后的价格着色(pricesF)，null 段无柱不触发。
   if (key === 'fsvol') {
-    return [{ name: '分时量', type: 'bar', data: pts.map(p => p.volume),
-      itemStyle: { color: p => (prices[p.dataIndex] >= base ? UP + '99' : DOWN + '99') } }]
+    return [{ name: '分时量', type: 'bar', data: align(pts.map(p => p.volume)),
+      itemStyle: { color: p => { const v = pricesF[p.dataIndex]; return v == null ? GRID : (v >= base ? UP + 'aa' : DOWN + 'aa') } } }]
   }
   if (key === 'macd') {
     // TA 工具按 close 取值，分时点用 price 当 close。
     const m = TA.MACD(pts.map(p => p.price))
     return [
-      { name: 'MACD', type: 'bar', data: m.hist, itemStyle: { color: p => p.value >= 0 ? UP : DOWN } },
-      { name: 'DIF', type: 'line', data: m.dif, showSymbol: false, lineStyle: { color: '#2563eb', width: 1 } },
-      { name: 'DEA', type: 'line', data: m.dea, showSymbol: false, lineStyle: { color: '#b45309', width: 1 } },
+      { name: 'MACD', type: 'bar', data: align(m.hist), itemStyle: { color: p => p.value == null ? GRID : (p.value >= 0 ? UP : DOWN) } },
+      { name: 'DIF', type: 'line', data: align(m.dif), showSymbol: false, connectNulls: false, lineStyle: { color: '#5478c4', width: 1 } },
+      { name: 'DEA', type: 'line', data: align(m.dea), showSymbol: false, connectNulls: false, lineStyle: { color: '#e8a825', width: 1 } },
     ]
   }
   if (key === 'fsvr') {
@@ -875,7 +1197,7 @@ function _fenshiSubData(key, pts, prices, avgs, base) {
       return meanSoFar > 0 ? +((p.volume || 0) / meanSoFar).toFixed(2) : 0
     })
     return [
-      { name: '分时量比', type: 'line', data: vr, showSymbol: false, lineStyle: { color: '#7c3aed', width: 1 },
+      { name: '分时量比', type: 'line', data: align(vr), showSymbol: false, connectNulls: false, lineStyle: { color: '#7c3aed', width: 1 },
         markLine: { silent: true, symbol: 'none', lineStyle: { color: '#cbd5e1', type: 'dashed' },
           data: [{ yAxis: 1 }], label: { formatter: '1', color: AXIS, fontSize: 9 } } },
     ]
@@ -883,7 +1205,7 @@ function _fenshiSubData(key, pts, prices, avgs, base) {
   if (key === 'dev') {
     const dev = pts.map((p, i) => avgs[i] > 0 ? +(((p.price - avgs[i]) / avgs[i]) * 100).toFixed(2) : 0)
     return [
-      { name: '均价偏离', type: 'line', data: dev, showSymbol: false, lineStyle: { color: '#0891b2', width: 1 },
+      { name: '均价偏离', type: 'line', data: align(dev), showSymbol: false, connectNulls: false, lineStyle: { color: '#0891b2', width: 1 },
         areaStyle: { color: '#0891b220' },
         markLine: { silent: true, symbol: 'none', lineStyle: { color: '#cbd5e1', type: 'dashed' },
           data: [{ yAxis: 0 }] } },
@@ -893,60 +1215,93 @@ function _fenshiSubData(key, pts, prices, avgs, base) {
 }
 
 const fenshiOption = computed(() => {
-  const pts = fenshi.value.points
+  const raw = fenshi.value.points
+  if (!raw.length) return {}
+  const base = fenshi.value.pre_close || raw[0]?.price || 0
+  // 固定完整交易日横轴(09:30-11:30+13:00-15:00)，过滤集合竞价等轴外点(如新浪09:25)；
+  // series 按已有数据长度给出，echarts 按索引对齐到轴前段，未到的时刻留空(不拉长曲线)。
+  const fullTimes = TA.fullTradeMinutes()
+  const fullSet = new Set(fullTimes.map(t => t.replace(':', '')))
+  const pts = raw.filter(p => fullSet.has((p.time || '').replace(':', '')))
   if (!pts.length) return {}
-  const base = fenshi.value.pre_close || pts[0]?.price || 0
   const times = pts.map(p => p.time)
+  const align = arr => TA.alignToMinutes(times, arr, fullTimes)
   const prices = pts.map(p => p.price)
   const avgs = pts.map(p => p.avg)
-  const isUp = (prices[prices.length - 1] ?? base) >= base
+  const pricesF = align(prices), avgsF = align(avgs)
+  // 同花顺分时配色:价格线蓝、均价线黄、昨收灰虚线
+  const FS_LINE = '#4a8fe0'
   const range = Math.max(...prices.map(p => Math.abs(p - base)), base * 0.001)
-  const main = isUp ? UP : DOWN
 
-  // 布局：主图(价+均价) + N 个分时副图
+  // 布局：主图(价+均价) + N 个分时副图；价格轴靠右,价格+涨跌幅双行刻度
   const active = fsSubs.value
   const nSub = active.length
   const topPad = 10, gap = 4
   const mainH = nSub ? 56 : 80
   const subH = nSub ? (100 - mainH - 14) / nSub : 0
+  const numFont = 'DIN Alternate, Bahnschrift, sans-serif'
 
-  const grids = [{ left: 56, right: 56, top: `${topPad}px`, height: `${mainH}%` }]
-  const xAxis = [{ type: 'category', data: times, gridIndex: 0, boundaryGap: false,
+  // 右轴双行刻度:上行价格、下行涨跌幅(红涨绿跌,rich tag 按档位选用)
+  const dualAxisLabel = {
+    fontSize: 9, margin: 6, fontFamily: numFont,
+    formatter: v => {
+      const pct = base ? (v - base) / base * 100 : 0
+      const tag = pct >= 0 ? 'u' : 'd'
+      return `{p|${Number(v).toFixed(2)}}\n{${tag}|${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%}`
+    },
+    rich: {
+      p: { color: '#17233d', fontSize: 10, fontWeight: 700, lineHeight: 13, align: 'left', fontFamily: numFont },
+      u: { color: UP, fontSize: 9, lineHeight: 11, align: 'left', fontFamily: numFont },
+      d: { color: DOWN, fontSize: 9, lineHeight: 11, align: 'left', fontFamily: numFont },
+    },
+  }
+
+  const grids = [{ left: 10, right: 62, top: `${topPad}px`, height: `${mainH}%` }]
+  const xAxis = [{ type: 'category', data: fullTimes, gridIndex: 0, boundaryGap: false,
+    axisTick: { show: false },
     axisLabel: { show: nSub === 0, color: AXIS, fontSize: 9 }, axisLine: { lineStyle: { color: GRID } } }]
-  const yAxis = [{ scale: false, min: +(base - range).toFixed(2), max: +(base + range).toFixed(2), gridIndex: 0,
-    splitLine: { lineStyle: { color: GRID } }, axisLabel: { color: AXIS, fontSize: 10 } }]
+  const yAxis = [{ scale: false, min: +(base - range).toFixed(2), max: +(base + range).toFixed(2), gridIndex: 0, position: 'right',
+    splitLine: { lineStyle: { color: GRID } }, axisLabel: dualAxisLabel }]
   const series = [
-    { name: '价格', type: 'line', data: prices, xAxisIndex: 0, yAxisIndex: 0, showSymbol: false,
-      lineStyle: { color: main, width: 1.3 },
-      areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: main + '33' }, { offset: 1, color: main + '00' }] } },
-      markLine: { silent: true, symbol: 'none', lineStyle: { color: '#cbd5e1' }, data: [{ yAxis: base }],
-        label: { formatter: `昨收 ${base}`, color: AXIS, fontSize: 9, position: 'insideStartTop' } } },
-    { name: '均价', type: 'line', data: avgs, xAxisIndex: 0, yAxisIndex: 0, showSymbol: false, lineStyle: { color: '#b45309', width: 1 } },
+    { name: '价格', type: 'line', data: pricesF, xAxisIndex: 0, yAxisIndex: 0, showSymbol: false,
+      connectNulls: false,
+      lineStyle: { color: FS_LINE, width: 1.4 },
+      areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: FS_LINE + '26' }, { offset: 1, color: FS_LINE + '00' }] } },
+      markLine: { silent: true, symbol: 'none', lineStyle: { color: '#b6c2d6' }, data: [{ yAxis: base }],
+        label: { formatter: `昨收 ${base}`, color: '#74839f', fontSize: 9, position: 'insideStartTop' } } },
+    { name: '均价', type: 'line', data: avgsF, xAxisIndex: 0, yAxisIndex: 0, showSymbol: false,
+      connectNulls: false, lineStyle: { color: '#e8a825', width: 1 } },
   ]
 
   active.forEach((sk, i) => {
     const gi = i + 1
     const top = topPad / 5 + mainH + gap + i * (subH + 1.5)
-    grids.push({ left: 56, right: 56, top: `${top}%`, height: `${subH}%` })
-    xAxis.push({ type: 'category', data: times, gridIndex: gi, boundaryGap: false,
+    grids.push({ left: 10, right: 62, top: `${top}%`, height: `${subH}%` })
+    xAxis.push({ type: 'category', data: fullTimes, gridIndex: gi, boundaryGap: false,
+      axisTick: { show: false },
       axisLabel: { show: i === nSub - 1, color: AXIS, fontSize: 9 }, axisLine: { lineStyle: { color: GRID } } })
-    yAxis.push({ scale: true, gridIndex: gi, splitNumber: 2, splitLine: { show: false },
+    yAxis.push({ scale: true, gridIndex: gi, position: 'right', splitNumber: 2, splitLine: { show: false },
       axisLabel: { color: AXIS, fontSize: 9 }, axisLine: { show: false } })
-    for (const s of _fenshiSubData(sk, pts, prices, avgs, base)) {
+    for (const s of _fenshiSubData(sk, pts, prices, avgs, base, align, pricesF)) {
       series.push({ ...s, xAxisIndex: gi, yAxisIndex: gi })
     }
   })
 
   return {
     backgroundColor: BG, animation: false,
-    tooltip: { trigger: 'axis', axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }] },
-      backgroundColor: '#fff', borderColor: GRID, textStyle: { color: '#1e293b', fontSize: 11 },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }],
+        lineStyle: { color: '#b6c2d6' }, crossStyle: { color: '#b6c2d6' },
+        label: { backgroundColor: '#3d4a63', fontSize: 10 } },
+      backgroundColor: 'rgba(255,255,255,0.96)', borderColor: '#e8ecf3', borderWidth: 1,
+      padding: [7, 10],
+      textStyle: { color: '#17233d', fontSize: 11 },
+      extraCssText: 'box-shadow: 0 4px 14px rgba(23,32,54,0.12); border-radius: 6px;',
       formatter: ps => {
-        const pp = ps.find(x => x.seriesName === '价格'); if (!pp) return ''
+        const pp = ps.find(x => x.seriesName === '价格'); if (!pp || pp.value == null) return ''
         const chg = ((pp.value - base) / base * 100)
-        let s = `${pp.name}<br/>价 <b style="color:${pp.value>=base?UP:DOWN}">${pp.value}</b> (${chg>=0?'+':''}${chg.toFixed(2)}%)<br/>均 <b style="color:#b45309">${ps.find(x=>x.seriesName==='均价')?.value ?? '-'}</b>`
+        let s = `${pp.name}<br/>价 <b style="color:${pp.value>=base?UP:DOWN}">${pp.value}</b> (${chg>=0?'+':''}${chg.toFixed(2)}%)<br/>均 <b style="color:#e8a825">${ps.find(x=>x.seriesName==='均价')?.value ?? '-'}</b>`
         const extra = ps.filter(x => ['分时量比', '均价偏离'].includes(x.seriesName))
-        for (const e of extra) s += `<br/>${e.seriesName} <b>${e.value}${e.seriesName === '均价偏离' ? '%' : ''}</b>`
+        for (const e of extra) s += `<br/>${e.seriesName} <b>${e.value ?? '-'}${e.seriesName === '均价偏离' ? '%' : ''}</b>`
         return s
       },
     },
@@ -1077,7 +1432,7 @@ watch(() => props.symbol, sym => {
   overview.value = null; fundamental.value = null; newsItems.value = []; bars.value = []; momentum.value = null
   onepager.value = null; onepagerError.value = ''; repSummary.value = null; reports.value = []
   profile.value = null
-  expanded.value = null; reportText.value = {}
+  expanded.value = null; reportText.value = {}; blogMentions.value = []; blogMentionsCount.value = 0
   loadOverview(); loadBars(); loadFundamental(); loadMomentum()
   loadProfile()        // 信息栏速览
   loadReports()        // 信息栏的机构荐股速览（也供机构荐股 Tab 复用）
@@ -1129,7 +1484,6 @@ watch(() => props.symbol, sym => {
 .ic-rep-tgt { font-size: 12px; color: var(--text-2); margin-left: auto; }
 .ic-rep-tgt b { font-family: var(--font-mono); color: var(--text-1); font-size: 14px; }
 .ic-rep-tgt em { font-style: normal; font-weight: 700; margin-left: 4px; }
-@media (max-width: 720px) { .ic-cols { grid-template-columns: 1fr; } .ic-rep-tgt { margin-left: 0; flex-basis: 100%; } }
 
 /* 动能买卖点快照 */
 .mom-card { padding: 12px 16px; display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
@@ -1154,7 +1508,6 @@ watch(() => props.symbol, sym => {
 
 /* 风险预警 + 目标价分析 */
 .rt-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-@media (max-width: 720px) { .rt-row { grid-template-columns: 1fr; } }
 .rt-card { padding: 12px 16px; }
 .rt-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .rt-title { font-size: 14px; font-weight: 700; color: var(--text-1); }
@@ -1199,11 +1552,11 @@ watch(() => props.symbol, sym => {
 .qh-gear:hover { color: var(--accent); }
 
 /* 周期 + 指标工具条 */
-.chart-toolbar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; flex-wrap: wrap; }
-.period-tabs { display: flex; gap: 2px; }
-.ptab { padding: 5px 13px; font-size: 13px; color: var(--text-2); background: transparent; border: none; border-radius: var(--radius-sm); cursor: pointer; }
-.ptab:hover { background: var(--bg-elevated); color: var(--text-1); }
-.ptab.active { background: var(--accent); color: #fff; font-weight: 600; }
+.chart-toolbar { display: flex; align-items: center; gap: 10px; padding: 7px 12px; flex-wrap: wrap; }
+.period-tabs { display: flex; gap: 2px; background: var(--bg-hover); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 2px; }
+.ptab { padding: 4px 12px; font-size: 12.5px; color: var(--text-2); background: transparent; border: none; border-radius: calc(var(--radius-md) - 3px); cursor: pointer; transition: all .15s; }
+.ptab:hover { color: var(--text-1); }
+.ptab.active { background: #fff; color: var(--accent); font-weight: 700; box-shadow: 0 1px 3px rgba(23,32,54,0.10); }
 .tb-spacer { flex: 1; }
 .ind-config { position: relative; }
 .ind-btn-toggle { font-size: 12px; color: var(--text-2); background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 5px 12px; cursor: pointer; }
@@ -1221,7 +1574,22 @@ watch(() => props.symbol, sym => {
 .ind-dot { width: 10px; height: 3px; border-radius: 2px; display: inline-block; }
 
 /* 图表 */
-.chart-card { padding: 8px 8px 4px; }
+.chart-card { padding: 6px 8px 4px; }
+
+/* 同花顺式图例条:默认最新一根,十字线悬停跟随 */
+.ths-strip {
+  display: flex; align-items: baseline; flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 6px 12px 2px;
+  font-size: 11px; color: var(--text-3);
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  min-height: 24px;
+}
+.ts-date { color: var(--text-2); font-weight: 600; }
+.ts-item b { font-weight: 700; margin-left: 1px; }
+.ts-avg { color: #e8a825; }
+.ts-ma { font-weight: 600; }
 .chart-loading, .chart-empty { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 60px; color: var(--text-3); font-size: 13px; }
 
 /* 信息 tab */
@@ -1276,6 +1644,11 @@ watch(() => props.symbol, sym => {
 /* ── 移动端适配 ─────────────────────────────────────────── */
 @media (max-width: 768px) {
   .sad { gap: 10px; }
+
+  /* 原 720px 断点规则并入 768px */
+  .ic-cols { grid-template-columns: 1fr; }
+  .ic-rep-tgt { margin-left: 0; flex-basis: 100%; }
+  .rt-row { grid-template-columns: 1fr; }
 
   /* 行情头：价格略缩，指标网格两列 */
   .quote-head { padding: 12px 14px; }
@@ -1373,6 +1746,18 @@ watch(() => props.symbol, sym => {
 .rep-tp { color: var(--accent); white-space: nowrap; font-weight: 600; }
 .rep-date { color: var(--text-3); white-space: nowrap; font-size: 11px; }
 
+/* ── 相关调研纪要 ── */
+.memo-list { display: flex; flex-direction: column; }
+.memo-row { display: block; padding: 10px 0; border-top: 1px solid var(--border); text-decoration: none; cursor: pointer; }
+.memo-row:first-child { border-top: none; }
+.memo-row:hover { background: var(--bg-elevated); }
+.memo-row:hover .memo-title { color: var(--accent); }
+.memo-head { display: flex; align-items: center; gap: 8px; }
+.memo-org { flex-shrink: 0; font-size: 11px; font-weight: 700; color: var(--accent); background: rgba(37,99,235,0.1); border-radius: 5px; padding: 2px 8px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.memo-title { flex: 1; font-size: 13px; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.memo-date { flex-shrink: 0; font-size: 11px; color: var(--text-3); }
+.memo-snippet { font-size: 12px; line-height: 1.6; margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
 /* ── AI 深度分析（公司一页纸）── */
 .onepager-card { padding: 16px; min-height: 320px; }
 .op-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
@@ -1408,4 +1793,29 @@ watch(() => props.symbol, sym => {
 .markdown-body :deep(hr) { border: none; border-top: 1px solid var(--border); margin: 18px 0; }
 .markdown-body :deep(.mermaid-rendered) { display: flex; justify-content: center; margin: 16px 0; padding: 16px; background: #fff; border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; }
 .markdown-body :deep(.mermaid-rendered svg) { max-width: 100%; height: auto; }
+
+/* ── 历史分时弹窗(点击日K柱) ── */
+.hf-overlay { position: fixed; inset: 0; z-index: 900; background: rgba(15, 23, 42, 0.45);
+  display: flex; align-items: center; justify-content: center; padding: 24px; }
+.hf-modal { width: min(860px, 100%); display: flex; flex-direction: column;
+  background: var(--bg-surface, #fff); border: 1px solid var(--border, #e2e8f0); border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25); overflow: hidden; }
+.hf-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+  border-bottom: 1px solid var(--border, #e2e8f0); }
+.hf-title { font-weight: 600; font-size: 14px; }
+.hf-date { color: var(--text-2, #64748b); font-size: 13px; }
+.hf-chg { font-size: 13px; font-weight: 600; }
+.hf-klt { font-size: 11px; color: #64748b; border: 1px solid var(--border, #cbd5e1); border-radius: 4px; padding: 1px 6px; }
+.hf-close { margin-left: auto; border: none; background: none; font-size: 20px; cursor: pointer;
+  color: #64748b; line-height: 1; padding: 0 2px; }
+.hf-body { padding: 8px 10px 10px; }
+.hf-canvas { height: 400px; width: 100%; }
+.hf-loading { height: 400px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.hf-empty { height: 220px; display: flex; align-items: center; justify-content: center;
+  color: var(--text-3, #94a3b8); font-size: 13px; }
+@media (max-width: 640px) {
+  .hf-overlay { padding: 0; align-items: flex-end; }
+  .hf-modal { width: 100%; border-radius: 14px 14px 0 0; }
+  .hf-canvas, .hf-loading { height: 320px; }
+}
 </style>

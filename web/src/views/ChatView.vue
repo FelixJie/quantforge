@@ -39,7 +39,7 @@
             <input type="checkbox" v-model="useQuotes" @change="persistPrefs" />
             <span>带数据库分析</span>
           </label>
-          <label class="toggle" title="勾选后问个股会实时抓取最新新闻/公告（联网，略慢）">
+          <label class="toggle" title="勾选后会联网搜索最新资讯/政策/宏观（略慢；问个股时也会额外抓该股新闻）">
             <input type="checkbox" v-model="useWeb" @change="persistPrefs" />
             <span>查询外网</span>
           </label>
@@ -85,8 +85,17 @@
           </template>
           <template v-else>
             <div class="bubble assistant-bubble">
-              <!-- 首 token 前显示思考动画，避免空气泡像卡死 -->
-              <div v-if="!m.content && streaming && i === curMessages.length - 1" class="thinking">
+              <!-- 思考过程（推理模型 GLM-5.2）：流式时展开实时显示，结束后可折叠 -->
+              <div v-if="m.reasoning" class="msg-reasoning">
+                <button class="rsn-toggle" type="button"
+                        @click="m.showReasoning = !m.showReasoning">
+                  🧠 思考过程{{ (streaming && i === curMessages.length - 1) ? '…' : (m.showReasoning ? '▾' : '▸') }}
+                </button>
+                <div v-if="m.showReasoning || (streaming && i === curMessages.length - 1)"
+                     class="rsn-body">{{ m.reasoning }}</div>
+              </div>
+              <!-- 首 token 前显示思考动画，避免空气泡像卡死（有思考过程时不再显示三点） -->
+              <div v-if="!m.content && !m.reasoning && streaming && i === curMessages.length - 1" class="thinking">
                 <span></span><span></span><span></span>
               </div>
               <div v-else v-html="renderMarkdown(m.content)"></div>
@@ -184,7 +193,16 @@ function newId() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
 }
 function persist() {
-  try { localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions.value.slice(0, 50))) } catch { /* ignore */ }
+  // 思考过程(reasoning)体量较大且属即时流式产物，不入库以免撑爆 localStorage；
+  // 仅持久化正文与结构化字段，重载后旧消息不显示思考过程(可接受)。
+  const slim = sessions.value.slice(0, 50).map(s => ({
+    ...s,
+    messages: (s.messages || []).map(m => ({
+      role: m.role, content: m.content,
+      stocks: m.stocks, sources: m.sources, suggestions: m.suggestions,
+    })),
+  }))
+  try { localStorage.setItem(SESSIONS_KEY, JSON.stringify(slim)) } catch { /* ignore */ }
   try { localStorage.setItem(CURRENT_KEY, currentId.value) } catch { /* ignore */ }
 }
 function persistPrefs() {
@@ -334,7 +352,7 @@ async function send(preset) {
 
   draft.value = ''
   nextTick(autoGrow)
-  const assistant = { role: 'assistant', content: '', stocks: [], sources: [], suggestions: [] }
+  const assistant = { role: 'assistant', content: '', reasoning: '', showReasoning: false, stocks: [], sources: [], suggestions: [] }
   sess.messages.push(assistant)
   streaming.value = true
   stickToBottom = true            // 发送新消息时强制贴底
@@ -378,7 +396,11 @@ async function send(preset) {
         if (!payload) continue
         let obj
         try { obj = JSON.parse(payload) } catch { continue }
-        if (obj.delta) {
+        if (obj.reasoning) {
+          // 推理模型(GLM-5.2)的思考过程，单独累加、不进正文
+          assistant.reasoning = (assistant.reasoning || '') + obj.reasoning
+          scrollToBottom()
+        } else if (obj.delta) {
           assistant.content += obj.delta
           scrollToBottom()
         } else if (obj.meta) {
@@ -648,7 +670,7 @@ onMounted(() => { load(); scrollToBottom(true) })
   margin: 8px 0; padding: 4px 12px; border-left: 3px solid var(--accent, #3b82f6);
   color: var(--text-2); background: rgba(127,127,127,.06); border-radius: 0 6px 6px 0;
 }
-.bubble :deep(table) { border-collapse: collapse; margin: 8px 0; font-size: 13px; width: 100%; }
+.bubble :deep(table) { border-collapse: collapse; margin: 8px 0; font-size: 13px; width: 100%; display: block; overflow-x: auto; max-width: 100%; }
 .bubble :deep(th), .bubble :deep(td) {
   border: 1px solid var(--border, #2a2a35); padding: 5px 9px; text-align: left;
 }
@@ -666,6 +688,23 @@ onMounted(() => { load(); scrollToBottom(true) })
 @keyframes thinking-bounce {
   0%, 80%, 100% { transform: scale(.6); opacity: .4; }
   40% { transform: scale(1); opacity: 1; }
+}
+
+/* ── 思考过程（推理模型 GLM-5.2，可折叠）── */
+.msg-reasoning {
+  margin-bottom: 8px; border: 1px solid var(--border, #2a2a35);
+  border-radius: 10px; background: rgba(127,127,127,.06); overflow: hidden;
+}
+.rsn-toggle {
+  display: flex; align-items: center; gap: 4px; width: 100%;
+  border: none; background: transparent; cursor: pointer;
+  padding: 6px 10px; font-size: 12px; color: var(--text-3); text-align: left;
+}
+.rsn-toggle:hover { color: var(--text-2); }
+.rsn-body {
+  padding: 2px 10px 9px; font-size: 12.5px; line-height: 1.6; color: var(--text-3);
+  white-space: pre-wrap; word-break: break-word;
+  border-top: 1px dashed var(--border, #2a2a35); max-height: 320px; overflow-y: auto;
 }
 
 /* ── 回复操作条 ── */

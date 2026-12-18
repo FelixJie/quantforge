@@ -41,9 +41,9 @@ class SimGateway(Gateway):
     def __init__(
         self,
         event_engine: EventEngine,
-        commission_rate: float = 0.0003,
+        commission_rate: float = 0.0001,
         min_commission: float = 5.0,
-        stamp_tax_rate: float = 0.001,
+        stamp_tax_rate: float = 0.0005,
         slippage_pct: float = 0.001,
         t_plus_1: bool = True,
     ):

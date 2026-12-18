@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
+import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from loguru import logger
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, Field
 import bcrypt
+
+# 中国大陆手机号：11 位，1 开头，第二位 3-9
+_PHONE_RE = re.compile(r"^1[3-9]\d{9}$")
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -236,9 +241,13 @@ def _load_users() -> dict:
 
 def _save_users(data: dict) -> None:
     _DATA_DIR.mkdir(parents=True, exist_ok=True)
-    _USERS_FILE.write_text(
+    # 原子写：先写临时文件再 os.replace，避免进程被杀/断电时 users.json 处于
+    # 截断半写状态（users.json 一旦损坏，所有账号都无法登录）。
+    tmp = _USERS_FILE.with_suffix(".json.tmp")
+    tmp.write_text(
         json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    os.replace(tmp, _USERS_FILE)
 
 
 def _get_user_by_username(username: str) -> Optional[dict]:
@@ -249,10 +258,10 @@ def _get_user_by_username(username: str) -> Optional[dict]:
     return None
 
 
-def _get_user_by_email(email: str) -> Optional[dict]:
+def _get_user_by_phone(phone: str) -> Optional[dict]:
     data = _load_users()
     for user in data["users"]:
-        if user["email"] == email:
+        if user.get("phone") == phone:
             return user
     return None
 
@@ -273,7 +282,7 @@ def _get_password_hash(password: str) -> str:
 
 def _create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
-    expire = datetime.utcnow() + (expires_delta or timedelta(minutes=_ACCESS_TOKEN_EXPIRE_MINUTES))
+    expire = datetime.now(timezone.utc).replace(tzinfo=None) + (expires_delta or timedelta(minutes=_ACCESS_TOKEN_EXPIRE_MINUTES))
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, _SECRET_KEY, algorithm=_ALGORITHM)
     return encoded_jwt
@@ -282,7 +291,7 @@ def _create_access_token(data: dict, expires_delta: Optional[timedelta] = None) 
 # ── Schemas ────────────────────────────────────────────────────────────────
 class UserBase(BaseModel):
     username: str = Field(..., min_length=3, max_length=32)
-    email: EmailStr
+    phone: str = Field("", max_length=16)
 
 
 class UserCreate(UserBase):
@@ -374,7 +383,7 @@ def list_users_public() -> list[dict]:
         out.append({
             "id": u["id"],
             "username": u["username"],
-            "email": u.get("email", ""),
+            "phone": u.get("phone", ""),
             "created_at": u.get("created_at", ""),
             "is_admin": is_admin(u),
             "is_super": is_super_admin(u),
@@ -406,7 +415,7 @@ def set_user_admin(user_id: str, make_admin: bool) -> dict:
     return {
         "id": target["id"],
         "username": username,
-        "email": target.get("email", ""),
+        "phone": target.get("phone", ""),
         "created_at": target.get("created_at", ""),
         "is_admin": is_admin(target),
         "is_super": is_super_admin(target),
@@ -423,18 +432,24 @@ def register(user_in: UserCreate):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Username already registered",
         )
-    if _get_user_by_email(user_in.email):
+    phone = (user_in.phone or "").strip()
+    if not _PHONE_RE.match(phone):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Email already registered",
+            detail="请输入正确的 11 位手机号",
+        )
+    if _get_user_by_phone(phone):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="该手机号已注册",
         )
 
     user = {
         "id": str(uuid.uuid4()),
         "username": user_in.username,
-        "email": user_in.email,
+        "phone": phone,
         "hashed_password": _get_password_hash(user_in.password),
-        "created_at": datetime.utcnow().isoformat(timespec="seconds"),
+        "created_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds"),
     }
     data["users"].append(user)
     _save_users(data)
@@ -446,7 +461,7 @@ def register(user_in: UserCreate):
         "user": User(
             id=user["id"],
             username=user["username"],
-            email=user["email"],
+            phone=user["phone"],
             created_at=user["created_at"],
             is_admin=is_admin(user),
             is_super=is_super_admin(user),
@@ -454,13 +469,55 @@ def register(user_in: UserCreate):
     }
 
 
+# 登录失败限流（内存态，workers=1 下生效）：同一 IP+账号 连续失败 5 次锁 15 分钟，
+# 防公网爆破。锁定期满后重新计数。
+_LOGIN_MAX_FAILS = 5
+_LOGIN_LOCK_SECONDS = 15 * 60
+_login_fails: dict[str, list] = {}  # key -> [连续失败次数, 锁定截止时间戳]
+
+
+def _login_gate(ip: str, username: str) -> None:
+    entry = _login_fails.get(f"{ip}|{username}")
+    if not entry:
+        return
+    if entry[1] and entry[1] > time.time():
+        remain = int(entry[1] - time.time())
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"登录失败次数过多，请 {remain // 60 + 1} 分钟后再试",
+        )
+
+
+def _login_record_fail(ip: str, username: str) -> None:
+    key = f"{ip}|{username}"
+    entry = _login_fails.setdefault(key, [0, 0.0])
+    entry[0] += 1
+    if entry[0] >= _LOGIN_MAX_FAILS:
+        entry[0] = 0
+        entry[1] = time.time() + _LOGIN_LOCK_SECONDS
+    # 简单防膨胀：表过大时清掉未锁定的条目
+    if len(_login_fails) > 512:
+        now = time.time()
+        for k in [k for k, v in _login_fails.items() if v[1] <= now]:
+            _login_fails.pop(k, None)
+
+
 @router.post("/token", response_model=Token)
-def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends()):
+def login_for_access_token(
+    request: Request,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+):
+    ip = request.client.host if request and request.client else "?"
+    _login_gate(ip, form_data.username)
+    # 支持手机号登录：用户名没命中时按手机号找一次
     user = _get_user_by_username(form_data.username)
+    if user is None and _PHONE_RE.match(form_data.username.strip()):
+        user = _get_user_by_phone(form_data.username.strip())
     if not user or not _verify_password(form_data.password, user["hashed_password"]):
+        _login_record_fail(ip, form_data.username)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect username or password",
+            detail="用户名或密码不正确",
             headers={"WWW-Authenticate": "Bearer"},
         )
     access_token = _create_access_token(data={"sub": user["username"]})
@@ -470,7 +527,7 @@ def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends()):
         "user": User(
             id=user["id"],
             username=user["username"],
-            email=user["email"],
+            phone=user.get("phone", ""),
             created_at=user["created_at"],
             is_admin=is_admin(user),
             is_super=is_super_admin(user),
@@ -483,7 +540,7 @@ def read_users_me(current_user: dict = Depends(get_current_user)):
     return User(
         id=current_user["id"],
         username=current_user["username"],
-        email=current_user["email"],
+        phone=current_user.get("phone", ""),
         created_at=current_user["created_at"],
         is_admin=is_admin(current_user),
         is_super=is_super_admin(current_user),

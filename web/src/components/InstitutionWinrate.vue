@@ -66,7 +66,8 @@
     <div v-else-if="!rows.length" class="iwr-state">暂无可用数据。</div>
 
     <!-- 明细表 -->
-    <table v-else class="iwr-table">
+    <div v-else class="table-wrap">
+    <table class="iwr-table">
       <thead>
         <tr>
           <th class="col-name">机构</th>
@@ -96,6 +97,7 @@
         </tr>
       </tbody>
     </table>
+    </div>
   </div>
 </template>
 
@@ -229,4 +231,9 @@ onMounted(load)
 .cell.bad .cell-main { color: #30a46c; }    /* 绿跌 */
 .cell.mid .cell-main { color: var(--text-2); }
 .cell-empty { color: var(--text-4, var(--text-3)); }
+
+@media (max-width: 768px) {
+  /* 领奖台卡片单列堆叠 */
+  .podium-card { flex: 1 1 100%; min-width: 0; }
+}
 </style>

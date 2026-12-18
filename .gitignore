@@ -95,3 +95,7 @@ fenchuan_blog/__pycache__/
 
 # impeccable 技能工作目录
 .impeccable/
+
+# 3.0 独立调度器和本地备份
+data/*.db.lock
+data/investment-backups/

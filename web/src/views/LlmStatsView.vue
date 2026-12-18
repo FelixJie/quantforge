@@ -6,17 +6,17 @@
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>
         LLM 配置
       </div>
-      <button class="btn-reset" @click="resetStats" v-if="!configOnly && stats.total_calls > 0">清空记录</button>
+      <button class="btn-reset" @click="resetStats" v-if="auth.isAdmin && !configOnly && stats.total_calls > 0">清空记录</button>
     </div>
 
     <!-- API 配置 -->
-    <div class="section-card config-section">
+    <div v-if="auth.isAdmin" class="section-card config-section">
       <div class="section-title">API 配置</div>
       <div class="config-form">
         <div class="cfg-row">
           <label class="cfg-label">模型</label>
           <select class="input cfg-input cfg-select" v-model="cfgForm.provider" @change="onProviderChange">
-            <option v-for="p in globalPresets" :key="p.id" :value="p.id">{{ p.label }}（{{ p.model }}）</option>
+            <option v-for="p in presets" :key="p.id" :value="p.id">{{ p.label }}（{{ p.model }}）</option>
             <option value="custom">自定义…</option>
           </select>
         </div>
@@ -33,19 +33,45 @@
           <input class="input cfg-input" v-model="cfgForm.model" :disabled="!isCustom" placeholder="Doubao-Seed-2.0-Code" />
         </div>
         <div class="cfg-row">
-          <label class="cfg-label">产业链分析</label>
-          <select class="input cfg-input cfg-select" v-model="cfgForm.research_provider">
-            <option value="">跟随全局模型</option>
-            <option v-for="p in presets" :key="p.id" :value="p.id"
-                    :disabled="p.id === 'claude-code' && !p.available">
-              {{ p.label }}（{{ p.model }}）{{ p.id === 'claude-code' && !p.available ? ' · 本机不可用' : '' }}
-            </option>
-          </select>
-        </div>
-        <div class="cfg-row" v-if="cfgForm.research_provider === 'claude-code'">
           <label class="cfg-label"></label>
-          <span class="cfg-hint text-3">产业链精读(合成)走本地 Claude Code · Opus 4.8；服务器无 claude 时自动回退全局模型</span>
+          <span class="cfg-hint text-3">全局模型为所有调用点的最终回退；下方可按组 / 按调用点单独覆盖。</span>
         </div>
+
+        <!-- 按调用点配置：每组一个「组默认」+ 每个调用点可单独覆盖 -->
+        <details class="caller-cfg" open>
+          <summary class="caller-cfg-summary">
+            <span>按调用点配置</span>
+            <span class="caller-cfg-count text-3">{{ overriddenCount }}/{{ callerCatalog.length }} 已自定义</span>
+          </summary>
+          <div class="caller-cfg-hint text-3">
+            每组可设「组默认」（跟随全局 / 模块默认，或单独配）；每个调用点选「跟随」回退到组默认 / 全局，选具体模型则仅该点生效。
+          </div>
+          <div v-for="g in callerGroups" :key="g.key" class="caller-group">
+            <div class="caller-group-head">
+              <span class="caller-group-title">{{ g.name }}</span>
+              <div class="group-default" v-if="g.groupField">
+                <span class="group-default-lbl">组默认</span>
+                <select class="input cfg-select group-default-select" v-model="groupDefaults[g.groupField]">
+                  <option value="">{{ groupDefaultLabel() }}</option>
+                  <option v-for="p in presets" :key="p.id" :value="p.id">{{ p.label }}（{{ p.model }}）</option>
+                </select>
+              </div>
+            </div>
+            <div class="caller-grid">
+              <div v-for="c in g.items" :key="c.caller" class="caller-item">
+                <label class="caller-label">
+                  {{ c.label }}
+                  <span v-if="callerProviders[c.caller]" class="caller-dot" title="已单独配置">●</span>
+                </label>
+                <select class="input cfg-select caller-select" v-model="callerProviders[c.caller]">
+                  <option value="">{{ callerFollowLabel(g) }}</option>
+                  <option v-for="p in presets" :key="p.id" :value="p.id">{{ p.label }}（{{ p.model }}）</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </details>
+
         <div class="cfg-actions">
           <span class="cfg-hint text-3" v-if="cfgStatus">{{ cfgStatus }}</span>
           <span class="cfg-current text-3" v-if="cfgCurrent.model">
@@ -131,6 +157,10 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import axios from 'axios'
+import { useDialog } from '../composables/useDialog'
+import { useAuthStore } from '../stores/auth'
+const auth = useAuthStore()
+const { confirm } = useDialog()
 
 // configOnly：仅显示 API 配置（用量统计已并入管理后台「Token 用量」tab，避免重复）
 const props = defineProps({ configOnly: { type: Boolean, default: false } })
@@ -138,14 +168,56 @@ const props = defineProps({ configOnly: { type: Boolean, default: false } })
 const stats = ref({})
 const cfgCurrent = ref({})
 const presets = ref([])
-const cfgForm = ref({ provider: 'custom', base_url: '', api_key: '', model: '', research_provider: '' })
+const cfgForm = ref({ provider: 'custom', base_url: '', api_key: '', model: '' })
 const cfgSaving = ref(false)
 const cfgStatus = ref('')
 
+// 按调用点配置：caller_catalog（后端目录）+ caller_providers（用户覆盖值）
+const callerCatalog = ref([])
+const callerProviders = ref({})
+// 组默认：map_provider / reduce_provider / chat_provider（空=跟随默认/全局）
+const groupDefaults = ref({ map_provider: '', reduce_provider: '', chat_provider: '' })
+
 const isCustom = computed(() => cfgForm.value.provider === 'custom')
-// 全局模型只列 HTTP 预设；本地专用(local_only)的 Claude Code 仅供「产业链分析」选择，
-// 选为全局会把 base_url 设成占位串、污染服务器侧的 HTTP 回退。
-const globalPresets = computed(() => (presets.value || []).filter(p => !p.local_only))
+
+// group_field -> 中文名
+const GF_LABELS = { map_provider: '产业链·MAP', reduce_provider: '产业链·REDUCE', chat_provider: '对话' }
+
+// 按 group_field(有组默认) / group(无组默认) 分组；有组默认的组排前
+const callerGroups = computed(() => {
+  const withGf = {}, withoutGf = {}
+  for (const c of callerCatalog.value) {
+    if (c.group_field) (withGf[c.group_field] = withGf[c.group_field] || []).push(c)
+    else (withoutGf[c.group] = withoutGf[c.group] || []).push(c)
+  }
+  const groups = []
+  for (const [gf, items] of Object.entries(withGf)) {
+    groups.push({ key: gf, name: GF_LABELS[gf] || gf, groupField: gf, items })
+  }
+  for (const [g, items] of Object.entries(withoutGf)) {
+    groups.push({ key: 'g:' + g, name: g, groupField: null, items })
+  }
+  return groups
+})
+const overriddenCount = computed(() =>
+  callerCatalog.value.filter(c => (callerProviders.value[c.caller] || '').trim()).length
+)
+function presetLabel(id) {
+  const p = presets.value.find(x => x.id === id)
+  return p ? p.label : (id || '全局')
+}
+function globalPresetLabel() {
+  return presetLabel(cfgForm.value.provider) || cfgCurrent.value.model || '全局'
+}
+// 组默认 select 的「跟随」选项文案：所有组默认空=跟随全局（统一语义）
+function groupDefaultLabel() {
+  return '跟随全局（' + globalPresetLabel() + '）'
+}
+// 调用点 select 的「跟随」选项文案：有组默认->跟随组默认，否则跟随全局
+function callerFollowLabel(g) {
+  if (g.groupField) return '跟随组默认'
+  return '跟随全局（' + globalPresetLabel() + '）'
+}
 
 async function load() {
   const res = await axios.get('/api/llm-stats/')
@@ -160,7 +232,20 @@ async function loadConfig() {
     cfgForm.value.provider = res.data.provider || 'custom'
     cfgForm.value.base_url = res.data.base_url || ''
     cfgForm.value.model = res.data.model || ''
-    cfgForm.value.research_provider = res.data.research_provider || ''
+    // 组默认（原始配置值，空=跟随默认/全局）
+    groupDefaults.value = {
+      map_provider: res.data.map_provider || '',
+      reduce_provider: res.data.reduce_provider || '',
+      chat_provider: res.data.chat_provider || '',
+    }
+    // 按调用点配置：初始化每个 caller 为已存覆盖值或空(=跟随)
+    const cp = res.data.caller_providers || {}
+    const init = {}
+    for (const c of (res.data.caller_catalog || [])) {
+      init[c.caller] = cp[c.caller] || ''
+    }
+    callerProviders.value = init
+    callerCatalog.value = res.data.caller_catalog || []
     // Don't pre-fill api_key (it's masked)
   } catch {}
 }
@@ -184,7 +269,10 @@ async function saveConfig() {
       base_url: cfgForm.value.base_url,
       api_key:  cfgForm.value.api_key,
       model:    cfgForm.value.model,
-      research_provider: cfgForm.value.research_provider,
+      map_provider:    groupDefaults.value.map_provider,
+      reduce_provider: groupDefaults.value.reduce_provider,
+      chat_provider:     groupDefaults.value.chat_provider,
+      caller_providers:  callerProviders.value,
     })
     cfgStatus.value = '保存成功 ✓'
     cfgForm.value.api_key = ''
@@ -196,7 +284,7 @@ async function saveConfig() {
 }
 
 async function resetStats() {
-  if (!confirm('确定要清空 LLM 调用记录吗？')) return
+  if (!await confirm('确定要清空 LLM 调用记录吗？')) return
   await axios.delete('/api/llm-stats/')
   await load()
 }
@@ -209,7 +297,7 @@ function fmtNum(n) {
 }
 
 // configOnly 时不拉用量统计（已并入 Token tab），只加载 API 配置
-onMounted(() => Promise.all([props.configOnly ? Promise.resolve() : load(), loadConfig()]))
+onMounted(() => Promise.all([props.configOnly ? Promise.resolve() : load(), auth.isAdmin && loadConfig()]))
 </script>
 
 <style scoped>
@@ -230,6 +318,24 @@ onMounted(() => Promise.all([props.configOnly ? Promise.resolve() : load(), load
 .cfg-hint { font-size: 12px; }
 .cfg-current { font-size: 11px; flex: 1; }
 .btn-sm { padding: 5px 14px; font-size: 12px; }
+
+/* 按调用点配置 */
+.caller-cfg { margin-top: 4px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.caller-cfg-summary { display: flex; align-items: center; justify-content: space-between; cursor: pointer; padding: 10px 12px; font-size: 13px; font-weight: 600; color: var(--text-1); list-style: none; }
+.caller-cfg-summary::-webkit-details-marker { display: none; }
+.caller-cfg-count { font-size: 11px; font-weight: 400; }
+.caller-cfg-hint { padding: 0 12px 8px; font-size: 11px; }
+.caller-group { padding: 0 12px 10px; }
+.caller-group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+.caller-group-title { font-size: 11px; font-weight: 700; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; }
+.group-default { display: flex; align-items: center; gap: 6px; }
+.group-default-lbl { font-size: 11px; color: var(--text-3); }
+.group-default-select { min-width: 200px; font-size: 12px; }
+.caller-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; }
+.caller-item { display: flex; flex-direction: column; gap: 3px; }
+.caller-label { font-size: 12px; color: var(--text-2); display: flex; align-items: center; gap: 4px; }
+.caller-dot { color: var(--accent); font-size: 8px; }
+.caller-select { width: 100%; font-size: 12px; }
 
 .llm-body { display: flex; flex-direction: column; gap: 16px; }
 
@@ -261,5 +367,14 @@ onMounted(() => Promise.all([props.configOnly ? Promise.resolve() : load(), load
   .llm-header { flex-wrap: wrap; gap: 10px; }
   .section-card { padding: 12px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .section-card .data-table { min-width: 460px; }
+
+  /* 配置表单：纵向堆叠，输入框撑满 */
+  .cfg-row { flex-direction: column; align-items: stretch; gap: 4px; }
+  .cfg-label { width: auto; }
+  .cfg-actions { padding-left: 0; flex-wrap: wrap; }
+  .cfg-input { max-width: none; min-width: 0; }
+  .caller-group-head { flex-wrap: wrap; }
+  .group-default-select { min-width: 0; flex: 1; }
+  .caller-grid { grid-template-columns: 1fr; }
 }
 </style>

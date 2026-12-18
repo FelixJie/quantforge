@@ -27,8 +27,8 @@ try {
     return
 }
 
-# 2) 强制刷新当前时段 —— 两个策略都刷(动能买点 momentum / 普林格KST周期 pring)
-foreach ($strategy in @('momentum', 'pring')) {
+# 2) 强制刷新当前时段 —— 动能买点 momentum（pring 策略已下线）
+foreach ($strategy in @('momentum')) {
     try {
         $r = Invoke-RestMethod -Method Post -Uri "$base/api/ai-picks/refresh?force=true&strategy=$strategy" -TimeoutSec 30
         Write-Log "refresh[$strategy] -> status=$($r.status) msg=$($r.message)"

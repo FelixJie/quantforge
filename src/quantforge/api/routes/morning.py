@@ -37,11 +37,6 @@ logger = logging.getLogger("quantforge.api.morning")
 # review.py / review_framework.py 复用此常量，保持三处一致。
 _AI_TTL = 366 * 86400
 
-# 晨报/复盘的 AI 调用强制以 MiniMax 引领（即便全局 config 误选了欠费的 DeepSeek，
-# 这些后台预热也直接打 MiniMax，不先撞一次 402 再回退）。其它预设仍作兜底。
-# review.py / review_framework.py 复用此常量。
-_LLM_PROVIDER = "minimax-m3"
-
 # 大盘速览里指数的分组：国内核心 vs 隔夜外盘（晨报开盘前最该看外盘怎么走）。
 _DOMESTIC_INDEX = {"000001", "399001", "399006", "000688", "899050", "000300", "000905", "000852"}
 _OVERSEAS_INDEX = {"DJI", "IXIC", "INX", "HSI", "N225", "KOSPI"}
@@ -301,8 +296,7 @@ async def _ai_market_analysis(overseas: list[dict], trend: list[dict]) -> Option
         "2)大盘技术走势与今日关注点(支撑/压力或方向)。每点1-2句、共120字内，"
         "直接给结论，不要分点编号、不要使用 * # 等 markdown 符号。"
     )
-    text = await chat(system, user, max_tokens=400, caller="morning_analysis", timeout=25,
-                      provider=_LLM_PROVIDER)
+    text = await chat(system, user, max_tokens=400, caller="morning_analysis", timeout=25)
     return (text or "").replace("*", "").replace("#", "").strip() or None
 
 
@@ -474,8 +468,7 @@ async def _ai_review_summary(items: list[dict]) -> Optional[str]:
         "3)分歧点与后市观点。每块2-3句、共300字内，直接给结论，"
         "不要罗列原文出处、不要分点编号、不要使用 * # 等 markdown 符号。"
     )
-    text = await chat(system, user, max_tokens=700, caller="morning_review", timeout=40,
-                      provider=_LLM_PROVIDER)
+    text = await chat(system, user, max_tokens=700, caller="morning_review", timeout=40)
     return (text or "").replace("*", "").replace("#", "").strip() or None
 
 
@@ -653,8 +646,7 @@ async def _ai_overview_text(market: dict, analysis_ai: Optional[str],
         "全文中文、共350字左右，直接给结论与依据，不要罗列原始数据、不要分点编号、"
         "不要使用 * # 等 markdown 符号。"
     )
-    text = await chat(system, user, max_tokens=900, caller="morning_overview", timeout=45,
-                      provider=_LLM_PROVIDER)
+    text = await chat(system, user, max_tokens=900, caller="morning_overview", timeout=45)
     return (text or "").replace("*", "").replace("#", "").strip() or None
 
 
@@ -864,7 +856,7 @@ async def _ai_overnight_analysis(image_urls: list[str]) -> Optional[str]:
         "只用「· 」作要点符号，不要数字编号、不要使用 * # 等 markdown 符号。"
     )
     text = await chat(system, user, max_tokens=900, caller="morning_overnight",
-                      images=b64s, timeout=90, provider=_LLM_PROVIDER)
+                      images=b64s, timeout=90)
     return (text or "").replace("*", "").replace("#", "").strip() or None
 
 
@@ -893,44 +885,209 @@ def _warm_overnight(post_id: str, image_urls: list[str]) -> None:
         pass
 
 
+# ── 隔夜美股兜底（180K 今天没更新时，用美股指数 + 快讯 AI 生成）──────────────────
+#
+# 180K 星球通常每个交易日清晨发「隔夜北美小结」；偶尔没发（或抓取漏了）时，板块
+# 就空着或展示旧帖。这里在「180K 今天没更新」时，用已有数据源（market 的美股指数
+# + news 快讯流里筛选出的美股条目）喂一次 AI，产出与读图分析同格式的 5-8 条要点，
+# 按日缓存。零新依赖、零联网搜索。
+_US_KEYWORDS = ("美股", "纳指", "纳斯达克", "道指", "道琼斯", "标普", "美联储",
+                "美债", "原油", "黄金", "非农", "CPI", "PPI", "加息", "降息",
+                "鲍威尔", "耶伦", "英伟达", "特斯拉", "苹果", "微软", "七巨头",
+                "Mag7", "科技股", "中概股")
+
+_overnight_fb_warming = False
+
+
+def _overnight_fb_ck(day: str) -> str:
+    return f"morning:overnight_fb_ai:{day}"
+
+
+async def _collect_us_signals() -> dict[str, list]:
+    """搜集隔夜美股补充素材：美股指数涨跌 + 快讯流里美股相关条目。
+
+    纯读已有缓存/快照（get_market_indices 走本地行情快照、flash_40 走 3-15 分钟
+    快讯缓存），零额外网络压力，任一源失败各自静默兜空。
+    """
+    overseas: list[dict] = []
+    try:
+        from quantforge.api.routes.market import get_market_indices
+        idx = await get_market_indices()
+        overseas = [
+            {"name": i.get("name"), "code": i.get("code"),
+             "change_pct": i.get("change_pct")}
+            for i in (idx.get("indices") or [])
+            if i.get("code") in _OVERSEAS_INDEX
+        ]
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("overnight fb overseas failed: %s", exc)
+
+    flashes: list[dict] = []
+    try:
+        from quantforge.api.routes import news
+        data = news._load_cache("flash_40", ttl_minutes=15) or news._load_stale("flash_40")
+        if isinstance(data, dict):
+            for it in (data.get("items") or [])[:60]:
+                title = (it.get("title") or "").strip()
+                content = (it.get("content") or "").strip()
+                if any(kw in (title + content) for kw in _US_KEYWORDS):
+                    flashes.append({"title": title, "content": content[:120]})
+                    if len(flashes) >= 12:
+                        break
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("overnight fb flashes failed: %s", exc)
+
+    return {"overseas": overseas, "flashes": flashes}
+
+
+async def _ai_overnight_fallback(signals: dict) -> Optional[str]:
+    """180K 没更新时，用美股指数 + 快讯 AI 生成一段隔夜美股分析。best-effort。
+
+    输出与读图分析同格式（· 分条 5-8 条）。signals 全空（周末/节假日美股没开盘、
+    快讯也无相关）时返回 None，由调用方决定 empty。
+    """
+    from quantforge.api.ai_client import chat
+
+    overseas = signals.get("overseas") or []
+    flashes = signals.get("flashes") or []
+    ov = "、".join(
+        f"{i.get('name')}{i.get('change_pct'):+.2f}%"
+        for i in overseas if isinstance(i.get("change_pct"), (int, float))
+    )
+    if not ov and not flashes:
+        return None
+
+    parts: list[str] = []
+    if ov:
+        parts.append(f"隔夜外盘指数涨跌：{ov}")
+    if flashes:
+        parts.append("相关快讯：\n" + "\n".join(f"· {f.get('title')}" for f in flashes[:10]))
+
+    system = "你是资深财经分析师，擅长从指数涨跌与财经快讯提炼隔夜美股(北美市场)要点。"
+    user = (
+        "以下是隔夜美股/北美市场的可用信息（指数涨跌 + 相关快讯）：\n\n"
+        + "\n\n".join(parts)
+        + "\n\n请据此用中文按要点归纳、分条输出隔夜美股小结，每条要点另起一行、"
+        "以「· 」开头，依次涵盖：三大股指与重要板块涨跌、资金面与市场情绪、"
+        "商品/汇率/利率要点、对今日A股可能的映射与关注点，列 5-8 条。"
+        "每条一句话、直给结论、控制在 40 字内；只用「· 」作要点符号，"
+        "不要数字编号、不要使用 * # 等 markdown 符号。"
+    )
+    text = await chat(system, user, max_tokens=900, caller="morning_overnight_fb",
+                      timeout=45, disable_reasoning=True)
+    return (text or "").replace("*", "").replace("#", "").strip() or None
+
+
+def _warm_overnight_fallback() -> None:
+    """后台搜集美股信号 + AI 生成兜底分析并落库（按日缓存）。单飞 + 失败静默。
+
+    无素材（周末/节假日美股没开盘、快讯也无相关）时写 empty 标记，避免每次刷新
+    都重复触发预热；有素材但 AI 失败（账号挂/超时）则不写缓存，下次刷新重试。
+    """
+    global _overnight_fb_warming
+    if _overnight_fb_warming:
+        return
+
+    async def _run():
+        global _overnight_fb_warming
+        try:
+            from quantforge.data.storage import db_cache as _db
+            signals = await _collect_us_signals()
+            has_material = bool(signals.get("overseas")) or bool(signals.get("flashes"))
+            if not has_material:
+                await asyncio.to_thread(
+                    _db.set, _overnight_fb_ck(_today_str()),
+                    {"analysis": None, "source": "fallback", "empty": True},
+                    _AI_TTL, "morning")
+                return
+            ana = await _ai_overnight_fallback(signals)
+            if ana:  # AI 成功才写缓存；失败就不写，下次刷新重试，不卡整天空
+                await asyncio.to_thread(
+                    _db.set, _overnight_fb_ck(_today_str()),
+                    {"analysis": ana, "source": "fallback", "empty": False},
+                    _AI_TTL, "morning")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("overnight fb warm failed: %s", exc)
+        finally:
+            _overnight_fb_warming = False
+
+    try:
+        asyncio.create_task(_run())
+        _overnight_fb_warming = True
+    except RuntimeError:
+        pass
+
+
 async def _section_overnight_us() -> dict[str, Any]:
-    """隔夜美股：最新「隔夜北美小结」的 AI 读图分析(只读缓存+后台预热) + 缩略图(走代理)。"""
+    """隔夜美股：180K 今天有更新则用其读图分析；否则用美股指数+快讯 AI 兜底。
+
+    两条路径都走「只读缓存 + 后台预热」，绝不在请求里现等 LLM：
+      - 180K 今天已发帖 -> 读图分析(按 post_id 缓存)，pending 就 pending；
+      - 180K 今天没发帖 -> 兜底文本分析(按日缓存)，AI 失败/无素材则 empty。
+    """
     try:
         from quantforge.data.storage import db_cache
         rows, _ = db_cache.blog_query(
             search=_OVERNIGHT_MARK, group_id=_GROUP_180K, page=1, page_size=3)
         post = rows[0] if rows else None
-        if not post:
-            return {"ok": True, "empty": True}
-        post_id = str(post.get("post_id") or "")
-        raw_imgs = post.get("images") or []
+        today_updated = bool(post) and _is_today(post.get("created_at", ""))
 
+        # ── 180K 今天已更新：走读图分析（按 post_id 缓存 + 后台预热）──
+        if today_updated:
+            post_id = str(post.get("post_id") or "")
+            raw_imgs = post.get("images") or []
+            analysis = None
+            try:
+                from quantforge.data.storage import db_cache as _db
+                cached = await asyncio.to_thread(_db.get, _overnight_ck(post_id), _OVERNIGHT_TTL)
+                if isinstance(cached, dict):
+                    analysis = cached.get("analysis")
+            except Exception:  # noqa: BLE001
+                analysis = None
+            if not analysis:
+                _warm_overnight(post_id, raw_imgs)
+            # 缩略图走 /api/xingqiu/image 代理（zsxq 图片有防盗链，浏览器直连取不到）
+            try:
+                from quantforge.api.routes.blog import _proxify_url
+                imgs = [_proxify_url(u) for u in raw_imgs]
+            except Exception:  # noqa: BLE001
+                imgs = list(raw_imgs)
+            return {
+                "ok": True,
+                "source": "180K",
+                "today_updated": True,
+                "title": post.get("ai_title") or post.get("title") or _OVERNIGHT_MARK,
+                "analysis": analysis,
+                "analysis_pending": analysis is None,
+                "images": imgs,
+                "post_id": post_id,
+                "created_at": post.get("created_at"),
+            }
+
+        # ── 180K 今天没更新（或无帖）：走兜底文本分析（按日缓存 + 后台预热）──
         analysis = None
+        is_empty = False
         try:
             from quantforge.data.storage import db_cache as _db
-            cached = await asyncio.to_thread(_db.get, _overnight_ck(post_id), _OVERNIGHT_TTL)
-            if isinstance(cached, dict):
-                analysis = cached.get("analysis")
+            fb = await asyncio.to_thread(_db.get, _overnight_fb_ck(_today_str()), _AI_TTL)
+            if isinstance(fb, dict):
+                analysis = fb.get("analysis")
+                is_empty = bool(fb.get("empty"))
         except Exception:  # noqa: BLE001
             analysis = None
-        if not analysis:
-            _warm_overnight(post_id, raw_imgs)
-
-        # 缩略图走 /api/xingqiu/image 代理（zsxq 图片有防盗链，浏览器直连取不到）
-        try:
-            from quantforge.api.routes.blog import _proxify_url
-            imgs = [_proxify_url(u) for u in raw_imgs]
-        except Exception:  # noqa: BLE001
-            imgs = list(raw_imgs)
-
+        if not analysis and not is_empty:
+            _warm_overnight_fallback()
         return {
             "ok": True,
-            "title": post.get("ai_title") or post.get("title") or _OVERNIGHT_MARK,
+            "source": "fallback",
+            "today_updated": False,
+            "title": "隔夜美股（综合快讯）",
             "analysis": analysis,
-            "analysis_pending": analysis is None,
-            "images": imgs,
-            "post_id": post_id,
-            "created_at": post.get("created_at"),
+            "analysis_pending": analysis is None and not is_empty,
+            "empty": is_empty,
+            "images": [],
+            "post_id": str(post.get("post_id") or "") if post else None,
+            "created_at": post.get("created_at") if post else None,
         }
     except Exception as exc:  # noqa: BLE001
         logger.debug("morning overnight_us section failed: %s", exc)
@@ -1072,8 +1229,7 @@ async def _ai_morning_brief(overnight_title: Optional[str], news: dict,
         "全文中文，每条要点一句话、直给结论、控制在 40 字内；只用「· 」作要点符号，"
         "不要数字编号、不要罗列原文出处、不要使用 * # 等 markdown 符号。"
     )
-    text = await chat(system, user, max_tokens=1600, caller="morning_brief", timeout=60,
-                      provider=_LLM_PROVIDER)
+    text = await chat(system, user, max_tokens=1600, caller="morning_brief", timeout=60, disable_reasoning=True)
     return _parse_brief(text)
 
 

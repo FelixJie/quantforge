@@ -63,9 +63,9 @@ class BacktestEngine:
         capital = initial_capital or self._settings.get(
             "backtest.initial_capital", 1_000_000.0
         )
-        commission_rate = self._settings.get("backtest.commission_rate", 0.0003)
+        commission_rate = self._settings.get("backtest.commission_rate", 0.0001)
         min_commission = self._settings.get("backtest.min_commission", 5.0)
-        stamp_tax_rate = self._settings.get("backtest.stamp_tax_rate", 0.001)
+        stamp_tax_rate = self._settings.get("backtest.stamp_tax_rate", 0.0005)
         t_plus_1 = self._settings.get("backtest.t_plus_1", True)
 
         # Set up core components

@@ -49,7 +49,7 @@
       </button>
       <button :class="['hub-tab', tab === 'news' ? 'active' : '']" @click="switchTab('news')">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8M15 18h-5M10 6h8v4h-8z"/></svg>
-        异动·资讯
+        公告·异动
         <span v-if="newsUnseen" class="hub-tab-count">{{ newsUnseen > 99 ? '99+' : newsUnseen }}</span>
       </button>
       <button :class="['hub-tab', tab === 'all' ? 'active' : '']" @click="switchTab('all')">
@@ -211,11 +211,12 @@
                 @click="tagFilter = ''; colorFilter = ''">
                 全部 <span class="group-count">{{ watchlist.length }}</span>
               </button>
-              <span class="group-chip-wrap" v-for="t in watchlistStore.tags" :key="t.tag">
+              <span :class="['group-chip-wrap', { 'tag-active': tagFilter === t.tag }]" v-for="t in watchlistStore.tags" :key="t.tag">
                 <button :class="['group-chip', tagFilter === t.tag ? 'active' : '']"
                   @click="tagFilter = tagFilter === t.tag ? '' : t.tag; colorFilter = ''">
                   {{ t.tag }} <span class="group-count">{{ t.count }}</span>
                 </button>
+                <button class="group-add" @click.stop="openAddToTag(t.tag)" title="向此分组添加股票">＋</button>
                 <button class="group-del" @click.stop="deleteGroup(t.tag)" title="删除该分组（从所有股票移除此标签）">×</button>
               </span>
               <span class="group-divider" v-if="anyColored"></span>
@@ -298,6 +299,12 @@
                 研报 {{ stock.reports.count }}
                 <span class="wr-date">{{ stock.reports.latest_date }}</span>
               </div>
+              <div v-if="stock.blog_mentions?.count" class="wl-research wl-memo"
+                   @click.stop="goToMemo(stock)" title="查看该股机构荐股·调研纪要">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                纪要 {{ stock.blog_mentions.count }}
+                <span class="wr-date">{{ stock.blog_mentions.latest_date }}</span>
+              </div>
               <div class="wl-tags" @click.stop>
                 <span v-for="t in (stock.tags || [])" :key="t" class="wl-tag">
                   {{ t }}<i class="tag-x" @click="removeTag(stock, t)">×</i>
@@ -377,7 +384,7 @@
         <div v-if="newsLoading && !newsFeed.length" class="panel-loading">
           <span class="spinner spinner-sm"></span> 正在聚合自选股资讯…
         </div>
-        <div v-else-if="!watchlist.length" class="panel-empty">先添加自选股，这里会汇总它们的新闻与公告</div>
+        <div v-else-if="!watchlist.length" class="panel-empty">先添加自选股，这里会汇总它们的公告与盘口异动</div>
         <div v-else-if="!filteredNews.length" class="panel-empty">暂无{{ newsFilterLabel }}动态</div>
 
         <div v-else class="news-feed">
@@ -392,7 +399,7 @@
             <div class="news-main">
               <div class="news-title">
                 <span :class="['news-dot', n.sentiment]"></span>
-                <span :class="['news-type-tag', n.type === 'announcement' ? 'ann' : '']">{{ n.type === 'announcement' ? '公告' : (n.category || '新闻') }}</span>
+                <span :class="['news-type-tag', n.type === 'announcement' ? 'ann' : (n.type === 'change' ? 'chg' : '')]">{{ n.type === 'announcement' ? '公告' : (n.type === 'change' ? '异动' : (n.category || '资讯')) }}</span>
                 {{ n.title }}
               </div>
               <div v-if="n.content" class="news-digest">{{ n.content }}</div>
@@ -707,16 +714,59 @@
       </div>
     </div>
 
+    <!-- ── 向分组添加股票弹窗 ────────────────────────────────── -->
+    <div v-if="addToTagModal" class="modal-mask" @click.self="addToTagModal = null">
+      <div class="modal-card add-to-tag-modal">
+        <div class="modal-head">
+          <span>加入「{{ addToTagModal.tag }}」</span>
+          <button class="modal-x" @click="addToTagModal = null">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="att-search">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input ref="attSearchInput" v-model="addToTagModal.query" @input="searchForTag"
+              class="att-search-input" placeholder="代码 / 名称 / 拼音缩写 · 全市场" />
+            <button v-if="addToTagModal.query" class="wl-search-clear"
+              @click="addToTagModal.query = ''; addToTagModal.results = []">×</button>
+          </div>
+          <div v-if="addToTagModal.loading" class="att-loading"><span class="spinner spinner-sm"></span> 搜索中…</div>
+          <div v-else-if="!addToTagModal.query.trim()" class="att-empty">输入代码 / 名称 / 拼音缩写，搜到后一键加入该分组</div>
+          <div v-else-if="!addToTagModal.results.length" class="att-empty">未找到「{{ addToTagModal.query }}」</div>
+          <div v-else class="att-list">
+            <div v-for="s in addToTagModal.results" :key="s.code" class="att-row">
+              <span class="att-name">{{ s.name }}</span>
+              <span v-if="marketOf(s.code) !== 'a'" :class="['market-badge', 'market-' + marketOf(s.code)]">{{ marketLabel(s.code) }}</span>
+              <span class="att-code">{{ s.code }}</span>
+              <div class="att-right">
+                <span v-if="s.price != null" class="att-price" :class="(s.change_pct ?? 0) >= 0 ? 'up' : 'down'">
+                  {{ s.price.toFixed(2) }}
+                  <span class="att-pct">{{ s.change_pct != null ? ((s.change_pct > 0 ? '+' : '') + s.change_pct.toFixed(2) + '%') : '' }}</span>
+                </span>
+                <div class="att-act">
+                  <span v-if="hasTag(s.code, addToTagModal.tag)" class="att-added">✓ 已加入</span>
+                  <button v-else class="att-add" @click="addStockToTag(s)" :disabled="addToTagModal.adding === s.code">
+                    {{ isInWatchlist(s.code) ? '＋ 加入分组' : '＋ 自选并加入' }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import axios from 'axios'
 import { useWatchlistStore } from '../stores/watchlist'
 import StockMiniChart from '../components/StockMiniChart.vue'
 import IndexChartModal from '../components/IndexChartModal.vue'
+import { useDialog } from '../composables/useDialog'
+const { alert } = useDialog()
 
 const router = useRouter()
 const watchlistStore = useWatchlistStore()
@@ -1150,10 +1200,10 @@ async function applyBatchTag() {
   batchTagInput.value = ''
 }
 // 选中多只 → 跳转个股对比页（带代码与名称，对比页自动开跑）
-function compareSelected() {
+async function compareSelected() {
   const codes = [...selectedCodes.value]
   if (codes.length < 2) return
-  if (codes.length > 6) { alert('个股对比最多 6 只'); return }
+  if (codes.length > 6) { await alert('个股对比最多 6 只'); return }
   const names = codes.map(c => watchlist.value.find(s => s.code === c)?.name || c)
   window.open(router.resolve({
     path: '/stock-compare',
@@ -1344,6 +1394,7 @@ function onCardClick(stock) {
   goToDetail(stock.code)
 }
 function goToDetail(code) { window.open(router.resolve(`/stock/${code}`).href, '_blank') }
+function goToMemo(stock) { window.open(router.resolve(`/stock/${stock.code}?tab=reports`).href, '_blank') }
 
 // ── 行情取值 ──────────────────────────────────────────────────────────────
 function getCurrentPrice(code) {
@@ -1556,6 +1607,58 @@ async function deleteGroup(tag) {
   if (tagFilter.value === tag) tagFilter.value = ''
 }
 
+// ── 向分组添加股票（每个标签 chip 上的 ＋ 入口）──────────────────────────────
+const addToTagModal = ref(null)   // { tag, query, results, loading, adding }
+const attSearchInput = ref(null)
+let _attTimer = null
+function openAddToTag(tag) {
+  closeOverlays()
+  addToTagModal.value = { tag, query: '', results: [], loading: false, adding: null }
+  nextTick(() => attSearchInput.value?.focus())
+}
+function searchForTag() {
+  if (_attTimer) clearTimeout(_attTimer)
+  const m = addToTagModal.value
+  if (!m) return
+  const q = m.query.trim()
+  if (!q) { m.results = []; return }
+  _attTimer = setTimeout(async () => {
+    if (!addToTagModal.value) return
+    addToTagModal.value.loading = true
+    try {
+      const { data } = await axios.get('/api/market/search-global', { params: { q, limit: 20 } })
+      if (addToTagModal.value) addToTagModal.value.results = data.items || []
+    } catch {
+      if (addToTagModal.value) addToTagModal.value.results = []
+    } finally {
+      if (addToTagModal.value) addToTagModal.value.loading = false
+    }
+  }, 300)
+}
+// 该股票是否已带某个标签
+function hasTag(code, tag) {
+  const item = watchlist.value.find(s => s.code === code)
+  return (item?.tags || []).includes(tag)
+}
+// 加入分组：未自选先加自选，再追加该标签（已有则跳过）
+async function addStockToTag(stock) {
+  const m = addToTagModal.value
+  if (!m?.tag) return
+  m.adding = stock.code
+  try {
+    if (!isInWatchlist(stock.code)) {
+      await watchlistStore.addToWatchlist({ code: stock.code, name: stock.name })
+    }
+    const item = watchlist.value.find(s => s.code === stock.code)
+    const cur = item?.tags || []
+    if (!cur.includes(m.tag)) {
+      await watchlistStore.setTags(stock.code, [...cur, m.tag])
+    }
+  } finally {
+    if (addToTagModal.value) addToTagModal.value.adding = null
+  }
+}
+
 // ── 持仓录入弹窗 ──────────────────────────────────────────────────────────
 const holdingModal = ref(null)   // { code, name, cost, shares }
 function openHoldingModal(stock) {
@@ -1675,8 +1778,8 @@ function toggleAlertBell() {
 // ── 异动·资讯流 ────────────────────────────────────────────────────────────
 const NEWS_FILTERS = [
   { key: 'all', label: '全部' },
-  { key: 'news', label: '新闻' },
   { key: 'announcement', label: '公告' },
+  { key: 'change', label: '异动' },
   { key: 'positive', label: '利好' },
   { key: 'negative', label: '利空' },
 ]
@@ -1691,7 +1794,7 @@ const filteredNews = computed(() => {
   const f = newsFilter.value
   if (f === 'all') return newsFeed.value
   if (f === 'announcement') return newsFeed.value.filter(n => n.type === 'announcement')
-  if (f === 'news') return newsFeed.value.filter(n => n.type !== 'announcement')
+  if (f === 'change') return newsFeed.value.filter(n => n.type === 'change')
   return newsFeed.value.filter(n => n.sentiment === f)   // positive / negative
 })
 function codeName(code) { return watchlist.value.find(s => s.code === code)?.name || code }
@@ -1742,6 +1845,7 @@ onBeforeUnmount(() => {
   if (undoTimer) clearTimeout(undoTimer)
   if (_searchTimer) clearTimeout(_searchTimer)
   if (_warmTimer) clearTimeout(_warmTimer)
+  if (_attTimer) clearTimeout(_attTimer)
   if (_alertTimer) clearInterval(_alertTimer)
   if (_ffTimer) clearInterval(_ffTimer)
   window.removeEventListener('click', closeOverlays)
@@ -1794,28 +1898,29 @@ watch(tab, (newTab) => {
 .index-chip {
   flex: 0 0 auto; min-width: 122px;
   display: flex; flex-direction: column; gap: 1px;
-  padding: 7px 12px 7px 13px; position: relative; overflow: hidden;
+  padding: 7px 12px 7px 12px; position: relative; overflow: hidden;
   background: var(--bg-elevated); border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  transition: border-color .2s, background .25s;
+  box-shadow: var(--shadow-card);
+  transition: border-color .2s, background .25s, box-shadow .2s;
 }
 .index-chip::before {
-  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
-  background: var(--text-3); opacity: .5;
+  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 2.5px;
+  background: var(--text-3); opacity: .45;
 }
-.index-chip.up    { border-color: rgba(239,68,68,.32); }
-.index-chip.down  { border-color: rgba(34,197,94,.32); }
+.index-chip.up    { border-color: rgba(220,38,38,.26); }
+.index-chip.down  { border-color: rgba(22,163,74,.26); }
 .index-chip.up::before   { background: var(--up); opacity: 1; }
 .index-chip.down::before { background: var(--down); opacity: 1; }
 .idx-name { font-size: 11px; color: var(--text-3); white-space: nowrap; display: flex; align-items: center; gap: 4px; }
 .idx-chart-ic { color: var(--text-3); opacity: 0; transition: opacity .15s; }
 .index-chip.clickable { cursor: pointer; }
-.index-chip.clickable:hover { border-color: var(--accent); background: var(--bg-surface); }
+.index-chip.clickable:hover { border-color: var(--accent); background: var(--bg-surface); box-shadow: 0 2px 8px rgba(37,99,235,0.12); }
 .index-chip.clickable:hover .idx-chart-ic { opacity: .7; }
-.idx-price { font-size: 17px; font-weight: 700; font-family: var(--font-mono); color: var(--text-1); line-height: 1.15; }
+.idx-price { font-size: 17px; font-weight: 700; font-family: var(--font-num); font-variant-numeric: tabular-nums; color: var(--text-1); line-height: 1.15; }
 .index-chip.up   .idx-price { color: var(--up); }
 .index-chip.down .idx-price { color: var(--down); }
-.idx-delta { display: flex; align-items: baseline; gap: 7px; font-size: 11px; font-weight: 600; font-family: var(--font-mono); color: var(--text-3); }
+.idx-delta { display: flex; align-items: baseline; gap: 7px; font-size: 11px; font-weight: 600; font-family: var(--font-num); font-variant-numeric: tabular-nums; color: var(--text-3); }
 .index-chip.up   .idx-delta { color: var(--up); }
 .index-chip.down .idx-delta { color: var(--down); }
 /* 数值变动高亮闪烁 */
@@ -1829,30 +1934,31 @@ watch(tab, (newTab) => {
 .hub-tabs {
   display: flex;
   align-items: center;
-  gap: 3px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  gap: 2px;
+  background: rgba(23, 35, 61, 0.06);
+  border: none;
+  border-radius: 10px;
   padding: 3px;
 }
 .hub-tab {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 16px;
+  padding: 6px 16px;
   border: none;
   background: transparent;
-  color: var(--text-3);
-  font-size: 13px;
-  border-radius: calc(var(--radius-md) - 2px);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  border-radius: 8px;
   cursor: pointer;
   transition: all 0.15s;
 }
 .hub-tab:hover { color: var(--text-1); }
 .hub-tab.active {
-  background: var(--bg-elevated);
+  background: var(--bg-surface);
   color: var(--text-1);
-  box-shadow: 0 1px 3px rgba(15,23,42,0.12);
+  box-shadow: 0 1px 3px rgba(23,35,61,0.14), 0 0 0 1px rgba(23,35,61,0.05);
 }
 .hub-tab-count {
   font-size: 11px; font-family: var(--font-mono);
@@ -1890,7 +1996,7 @@ watch(tab, (newTab) => {
   padding: 12px 20px;
 }
 .sum-item { display: flex; flex-direction: column; gap: 2px; }
-.sum-val { font-size: 19px; font-weight: 700; font-family: var(--font-mono); color: var(--text-1); line-height: 1.1; }
+.sum-val { font-size: 19px; font-weight: 700; font-family: var(--font-num); font-variant-numeric: tabular-nums; color: var(--text-1); line-height: 1.1; }
 .sum-val.up { color: var(--up); }
 .sum-val.down { color: var(--down); }
 .sum-lbl { font-size: 11px; color: var(--text-3); }
@@ -2070,13 +2176,14 @@ watch(tab, (newTab) => {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-card);
   cursor: pointer;
   transition: transform 0.16s, border-color 0.16s, box-shadow 0.16s, opacity 0.16s;
 }
 .wl-card:hover {
   transform: translateY(-2px);
   border-color: var(--border-glow);
-  box-shadow: var(--accent-glow);
+  box-shadow: 0 3px 10px rgba(23,32,54,0.07), 0 12px 28px rgba(37,99,235,0.10);
 }
 .wl-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
 .wl-card.dragging { opacity: 0.4; }
@@ -2105,14 +2212,19 @@ watch(tab, (newTab) => {
 .wl-code { font-size: 11px; color: var(--text-3); font-family: var(--font-mono); flex-shrink: 0; }
 
 .wl-price-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.wl-price { font-size: 22px; font-weight: 700; font-family: var(--font-mono); color: var(--text-1); line-height: 1; }
+.wl-price { font-size: 23px; font-weight: 700; font-family: var(--font-num); font-variant-numeric: tabular-nums; letter-spacing: 0.01em; color: var(--text-1); line-height: 1; }
 .wl-price.up { color: var(--up); }
 .wl-price.down { color: var(--down); }
-.wl-badge { font-size: 13px; font-weight: 700; font-family: var(--font-mono); padding: 3px 8px; border-radius: 6px; flex-shrink: 0; }
-.wl-badge.up { color: var(--up); background: rgba(239,68,68,0.14); }
-.wl-badge.down { color: var(--down); background: rgba(34,197,94,0.14); }
+.wl-badge { font-size: 13px; font-weight: 700; font-family: var(--font-num); font-variant-numeric: tabular-nums; padding: 3px 8px; border-radius: 6px; flex-shrink: 0; }
+.wl-badge.up { color: var(--up); background: rgba(220,38,38,0.10); }
+.wl-badge.down { color: var(--down); background: rgba(22,163,74,0.10); }
 
-.wl-spark { height: 40px; overflow: hidden; margin: 0 -2px; }
+.wl-spark {
+  height: 40px; overflow: hidden; margin: 0 -2px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, #f7fafc, #fdfefe);
+  box-shadow: inset 0 0 0 1px rgba(23,32,54,0.04);
+}
 
 .wl-meta {
   display: grid; grid-template-columns: repeat(3, 1fr);
@@ -2124,6 +2236,8 @@ watch(tab, (newTab) => {
 .wl-research { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--accent); }
 .wl-research svg { flex-shrink: 0; opacity: 0.85; }
 .wl-research .wr-date { color: var(--text-3); font-family: var(--font-mono); margin-left: auto; }
+.wl-memo { color: var(--purple); cursor: pointer; transition: opacity .15s; }
+.wl-memo:hover { opacity: .7; }
 
 .wl-tags { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .wl-tag {
@@ -2173,7 +2287,7 @@ watch(tab, (newTab) => {
 .group-chip-wrap {
   position: relative; display: inline-flex; align-items: center;
 }
-.group-chip-wrap .group-chip { padding-right: 22px; }
+.group-chip-wrap .group-chip { padding-right: 40px; }
 .group-del {
   position: absolute; right: 4px; top: 50%; transform: translateY(-50%) translateY(-1px);
   width: 14px; height: 14px; border: none; background: transparent;
@@ -2183,6 +2297,17 @@ watch(tab, (newTab) => {
 }
 .group-chip-wrap:hover .group-del { opacity: 1; }
 .group-del:hover { color: var(--down); }
+/* 分组 chip 上的“加入股票”按钮：hover 整个 chip 或该分组处于选中态时出现 */
+.group-add {
+  position: absolute; right: 20px; top: 50%; transform: translateY(-50%) translateY(-1px);
+  width: 14px; height: 14px; border: none; background: transparent;
+  color: var(--text-3); font-size: 13px; line-height: 1; font-weight: 700;
+  cursor: pointer; opacity: 0; transition: opacity .12s, color .12s;
+  display: flex; align-items: center; justify-content: center; padding: 0;
+}
+.group-chip-wrap:hover .group-add { opacity: 1; }
+.group-chip-wrap.tag-active .group-add { opacity: 1; }
+.group-add:hover { color: var(--accent); }
 /* 分隔线 */
 .group-divider { width: 1px; height: 18px; background: var(--border); margin: 0 6px; flex-shrink: 0; }
 /* 颜色标签 */
@@ -2388,6 +2513,22 @@ watch(tab, (newTab) => {
   .batch-colors { flex-shrink: 0; }
   .bar-slide-enter-from, .bar-slide-leave-to,
   .toast-fade-enter-from, .toast-fade-leave-to { transform: translateY(14px); }
+
+  /* 右键菜单：钳位宽度，兜底防飞出可视区（right:auto 覆盖任何 right 约束） */
+  .ctx-menu { max-width: calc(100vw - 24px); right: auto; }
+  /* 铃铛弹层：限宽防溢出 */
+  .bell-pop { max-width: calc(100vw - 24px); }
+
+  /* AI 分组弹窗内每行：窄屏换行，避免横向溢出 */
+  .ag-row { flex-wrap: wrap; }
+
+  /* 分组 chip 操作按钮：触屏放大到 ≥32px、常显（无 hover 不可用） */
+  .group-chip-wrap .group-chip { padding-right: 76px; }
+  .group-add, .group-del {
+    opacity: 1; width: 32px; height: 32px; min-width: 32px; min-height: 32px;
+  }
+  .group-add { right: 36px; }
+  .group-del { right: 2px; }
 }
 
 /* ── 标色 / 预警标记 ───────────────────────────────────────── */
@@ -2503,6 +2644,45 @@ watch(tab, (newTab) => {
 .modal-btn.ghost { color: var(--down); border-color: transparent; }
 .modal-btn.ghost:hover { background: rgba(239,68,68,0.1); }
 
+/* ── 向分组添加股票弹窗 ─────────────────────────────────── */
+.add-to-tag-modal { width: 460px; }
+.att-search {
+  display: flex; align-items: center; gap: 7px;
+  background: var(--bg-base); border: 1px solid var(--border);
+  border-radius: var(--radius-md); padding: 7px 10px;
+}
+.att-search svg { color: var(--text-3); flex-shrink: 0; }
+.att-search-input {
+  flex: 1; background: none; border: none; color: var(--text-1);
+  font-size: 13px; outline: none; min-width: 0;
+}
+.att-search-input::placeholder { color: var(--text-3); }
+.att-loading, .att-empty {
+  text-align: center; padding: 24px 12px; color: var(--text-3); font-size: 12px;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+}
+.att-list { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; }
+.att-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 4px; border-bottom: 1px solid var(--border);
+}
+.att-row:last-child { border-bottom: none; }
+.att-name { font-size: 13px; color: var(--text-1); font-weight: 500; }
+.att-code { font-size: 11px; color: var(--text-3); font-family: var(--font-mono); }
+.att-right { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.att-price { font-size: 12px; font-family: var(--font-mono); font-weight: 600; }
+.att-price.up { color: var(--up); }
+.att-price.down { color: var(--down); }
+.att-pct { font-size: 11px; margin-left: 4px; }
+.att-add {
+  font-size: 12px; padding: 4px 10px; border-radius: var(--radius-md);
+  border: 1px solid var(--accent); background: transparent; color: var(--accent);
+  cursor: pointer; transition: all .15s; white-space: nowrap;
+}
+.att-add:hover:not(:disabled) { background: var(--accent); color: #fff; }
+.att-add:disabled { opacity: 0.5; cursor: not-allowed; }
+.att-added { font-size: 12px; color: var(--text-3); white-space: nowrap; }
+
 /* 预警表单 */
 .alert-form { display: flex; gap: 8px; align-items: center; }
 .alert-unit { font-size: 12px; color: var(--text-3); white-space: nowrap; }
@@ -2532,6 +2712,7 @@ watch(tab, (newTab) => {
   background: var(--bg-base); border: 1px solid var(--border); color: var(--text-2);
 }
 .news-type-tag.ann { background: rgba(234,179,8,.14); border-color: rgba(234,179,8,.4); color: #b88700; }
+.news-type-tag.chg { background: rgba(59,130,246,.14); border-color: rgba(59,130,246,.4); color: #2563eb; }
 .news-digest { font-size: 12px; color: var(--text-2); margin-top: 3px; line-height: 1.5;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .news-foot { display: flex; gap: 10px; margin-top: 5px; font-size: 11px; color: var(--text-3); }

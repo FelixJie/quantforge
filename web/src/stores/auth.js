@@ -23,10 +23,10 @@ export const useAuthStore = defineStore('auth', () => {
     return response.data
   }
 
-  const register = async (username, email, password) => {
+  const register = async (username, phone, password) => {
     const response = await axios.post('/api/auth/register', {
       username,
-      email,
+      phone,
       password
     })
     user.value = response.data.user

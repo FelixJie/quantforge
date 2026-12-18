@@ -25,6 +25,11 @@ class ScreenerConfig:
     max_market_cap: float | None = None
     min_change_pct: float | None = None
     max_change_pct: float | None = None
+    # 日内振幅下限(%) = (high-low)/price*100。振幅太低的票(银行/公用事业)
+    # 在目标价±12%的短窗口策略里永远打不到级别,提前过滤省出名额。
+    min_amplitude_pct: float | None = None
+    # 剔除 ST/*ST/退市风险 + N/C 开头的新股(无涨跌停限制,波动失真)。
+    exclude_special: bool = False
     exchange: str | None = None            # "SSE" | "SZSE" | "BSE" | None
 
     # Factor weights (0 = disabled)
@@ -46,8 +51,13 @@ class ScreenerConfig:
     enrich_fundamentals: bool = False  # slower, adds ROE + industry
 
 
-async def run_screener(config: ScreenerConfig) -> dict:
+async def run_screener(config: ScreenerConfig, universe: pd.DataFrame | None = None) -> dict:
     """Run the full screening pipeline.
+
+    Args:
+        config: filters + factor weights.
+        universe: 可选,直接传入截面 DataFrame(列同 fetch_universe),跳过抓取。
+            复盘(replay)用它喂历史截面,避免全局 monkeypatch 污染并发请求。
 
     Returns dict with:
         stocks: list of stock dicts (top N)
@@ -57,12 +67,16 @@ async def run_screener(config: ScreenerConfig) -> dict:
         run_time_ms: int
     """
     t0 = time.monotonic()
-    logger.info("Screener: fetching universe...")
 
-    universe = await fetch_universe()
-    if universe.empty:
+    if universe is not None:
+        df = universe
+    else:
+        logger.info("Screener: fetching universe...")
+        df = await fetch_universe()
+    if df is None or df.empty:
         return {"stocks": [], "error": "Failed to fetch market data", "run_time_ms": 0}
 
+    universe = df
     total_universe = len(universe)
     logger.info(f"Screener: universe size = {total_universe}")
 
@@ -97,6 +111,23 @@ async def run_screener(config: ScreenerConfig) -> dict:
         else:
             mask = numeric.isna() | (numeric <= val)
         universe = universe[mask]
+
+    # Amplitude floor: (high-low)/price as a %, kept as float col for scoring reuse
+    if config.min_amplitude_pct is not None and all(
+        c in universe.columns for c in ("high", "low", "price")
+    ):
+        amp = (universe["high"] - universe["low"]) / universe["price"] * 100
+        universe = universe[amp.isna() | (amp >= config.min_amplitude_pct)]
+
+    # Special names: ST/*ST risk flags + N/C IPO-week prefixes (no price limits)
+    if config.exclude_special and "name" in universe.columns:
+        name = universe["name"].astype(str).str.strip()
+        is_special = (
+            name.str.startswith(("ST", "*ST"))
+            | name.str.match(r"^[NC]\d")       # N绿控传动 / C某某 (IPO week)
+            | name.str.endswith("退")          # 退市整理
+        )
+        universe = universe[~is_special]
 
     # Market cap filter (input in 亿元, data in 元)
     if config.min_market_cap is not None and "market_cap" in universe.columns:

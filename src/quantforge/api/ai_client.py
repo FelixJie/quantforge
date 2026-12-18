@@ -13,8 +13,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
-import tempfile
 import time
 import datetime as _dt
 from pathlib import Path
@@ -25,36 +23,68 @@ from loguru import logger
 # Selectable via config "provider" field. The default preset is used when no
 # provider/override is configured.
 _PRESETS: dict[str, dict] = {
-    "deepseek-v4-pro": {
-        "label":    "DeepSeek V4 Pro",
-        "base_url": "https://api.deepseek.com",
-        "api_key":  os.getenv("DEEPSEEK_API_KEY", ""),
-        "model":    "deepseek-v4-pro",
+    # ── 火山方舟 agentplan 单计划(2026-12-08 起回退链简化为两跳)──
+    # 只保留 glm5.3f(flash 主力) + kimi3(kimi-k3 兜底)；glm5.3(满血)/glm5.2*/
+    # glm5.3-coding/dsv4f 均已删(git 可找回)。codingplan 订阅失效(InvalidSubscription)。
+    #
+    # ── 思考参数注意(2026-10-09 实测)──
+    # ⚠ glm-5.3 / glm-5.2 / kimi-k3 思考**都关不掉**：plan 与 coding 两端点传
+    #   thinking.type=disabled 均 400 InvalidParameter。因此所有预设统一走 "omit"：
+    #   disable_reasoning 时不发 thinking 参数，并放大 max_tokens(+16384)给思考留
+    #   余量，防思考烧满预算致正文空。
+    "glm5.3f": {
+        "label":    "GLM-5.3-Flash (火山方舟·agentplan)",
+        # flash 快档主力(2026-11-27 起，线上 runtime config provider=glm5.3f)：
+        # plan/v3 端点，appkey 走 ARK_GLM_API_KEY。实测(11-27)：模型可用(服务端
+        # 回报名 glm-5-3-flash-260828)、同 glm-5.3 是推理模型(reasoning_content 先
+        # 吐思考，思考量不小)，thinking.type=disabled 同样 400 InvalidParameter
+        # → 与 glm-5.3 一致走 omit。速度/成本优于满血 glm-5.3，质量略低，
+        # 满血 glm5.3 预设已删(2026-12-08)；同日回退链简化为 flash → kimi-k3 两跳。
+        "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+        "api_key":  os.getenv("ARK_GLM_API_KEY", ""),
+        "model":    "glm-5.3-flash",
+        "reasoning": True,
+        "disable_thinking": "omit",
     },
-    "minimax-m3": {
-        "label":    "MiniMax M3",
-        "base_url": "https://api.minimaxi.com/anthropic",
-        # key 优先 MINIMAX_API_KEY；回退 ANTHROPIC_API_KEY —— .env 里 minimax 的
-        # 凭证用的是 ANTHROPIC_* 变量名(ANTHROPIC_BASE_URL 已指向 api.minimaxi.com)。
-        "api_key":  os.getenv("MINIMAX_API_KEY") or os.getenv("ANTHROPIC_API_KEY", ""),
-        "model":    "MiniMax-M3",
+    # （glm5.3-coding/glm5.2/glm5.2-coding 预设已删：2026-12-08 用户指示回退链简化为
+    #   flash→kimi 两跳；codingplan 订阅失效(InvalidSubscription)复活无期。git 可找回。）
+    "kimi3": {
+        "label":    "Kimi K3 (火山方舟·agentplan)",
+        # Kimi K3 走智能方舟计划 plan/v3 端点(coding plan 不支持 kimi-k3)，
+        # appkey 用 ARK_GLM_API_KEY。
+        "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+        "api_key":  os.getenv("ARK_GLM_API_KEY", ""),
+        "model":    "kimi-k3",
+        # 推理模型(同 glm5.2)：流式先吐 reasoning_content(思考过程)，思考占 max_tokens 预算。
+        # AI对话主链路保留思考并前端展示；内部 JSON 调用(选股解析/追问建议)用
+        # chat(..., disable_reasoning=True) 关掉，避免思考吃光小预算致正文为空。
+        "reasoning": True,
+        # kimi-k3 关不掉思考：thinking.type=disabled 直接 400 InvalidParameter
+        # (实测 2026-10-09，飞书汇总 disable_reasoning=True 调用报
+        # "thinking.type disabled is not supported by this model")。
+        # 同 glm-5.3 走 omit：不发 thinking 参数，并放大 max_tokens 留思考余量。
+        "disable_thinking": "omit",
     },
+    # （dsv4f/DeepSeek-V4-Flash 预设已删：2026-12-08 用户指示全站统一 glm-5.3-flash，
+    #   OCR/MAP 快档改走 glm5.3f。历史注记：它曾是 plan/v3 唯一接受
+    #   thinking.type=disabled 的模型(关思考 3.3s 级 vs 推理模型 288.7s)；flash
+    #   思考关不掉走 omit，慢化由 refine 墙钟 180s/熔断护栏兜底。恢复可从 git 找回。）
 }
-# MiniMax-M3 is the default lead provider (DeepSeek 账号长期欠费 402，仅作兜底)。
-# config(llm_config.json provider) 仍可覆盖；这里改硬编码默认避免 config 丢失时
-# 误用欠费的 DeepSeek。
-_DEFAULT_PRESET = "minimax-m3"
+# GLM-5.3-Flash(agentplan 端点) 是默认主力 provider(2026-11-27 线上先行，
+# 2026-12-08 全站统一 flash、满血 glm5.3 预设删除)。config(llm_config.json
+# provider) 仍可覆盖；这里改硬编码默认避免 config 丢失时误用已移除的预设。
+_DEFAULT_PRESET = "glm5.3f"
 
 _DEFAULT_BASE_URL = _PRESETS[_DEFAULT_PRESET]["base_url"]
 _DEFAULT_API_KEY  = _PRESETS[_DEFAULT_PRESET]["api_key"]
 _DEFAULT_MODEL    = _PRESETS[_DEFAULT_PRESET]["model"]
 
-# 过载(529/overloaded)退避重试：MiniMax 高峰会临时 529，重试大概率能成，
-# 避免立刻跌到欠费的 DeepSeek 备用号。仅对过载类错误生效。
+# 过载(529/overloaded)退避重试：方舟端点高峰会临时 529，重试大概率能成，
+# 避免立刻跌到回退链下一个备用预设。仅对过载类错误生效。
 _OVERLOAD_RETRIES = 3
 _OVERLOAD_BACKOFF = [2, 5, 10]   # 秒；第 N 次重试前等待
 
-# 「耐心重试」档（后台长任务专用，patient=True 才启用）：碰到 429（MiniMax Token Plan
+# 「耐心重试」档（后台长任务专用，patient=True 才启用）：碰到 429（方舟 Token Plan
 # 限流，额度够时只是 TPM/RPM 触顶，等一会就恢复）等过载类错误**不放弃**——开始每 5 分钟
 # 重试一次，30 分钟后改每半小时一次，扛过限流窗口让流程不断。短任务(chat UI)不开此档。
 # 总上限 ~6.5h(6×5min + 12×30min)，仍不行才真正失败回退。可经 env 覆盖间隔/次数。
@@ -93,12 +123,17 @@ async def _interruptible_sleep(total: float, cancel_cb=None, on_tick=None,
 def _is_overloaded(e: Exception) -> bool:
     """判定是否为临时性服务端错误(值得对同一 provider 退避重试)。
 
-    MiniMax 高峰会轮流抛 529 过载 / 500(内含 520) / 502 / 503 / 429 限流——
-    都是瞬时的，重试大概率能成，避免立刻跌到欠费的 DeepSeek 备用号。
+    方舟端点高峰会轮流抛 529 过载 / 500(内含 520) / 502 / 503 / 429 限流——
+    都是瞬时的，重试大概率能成，避免立刻跌到回退链下一个备用预设。
     **不含** 402 欠费 / 401 鉴权 / 400 参数 这类重试也没用的硬错误。
     """
     s = f"{type(e).__name__} {e}".lower()
-    if any(code in s for code in ("402", "401", "400", "insufficient", "invalid api")):
+    # quotaexceeded = 方舟计划**月额度耗尽**(429 AccountQuotaExceeded，要等下月重置)。
+    # 与 TPM/RPM 瞬时限流不同，重试无意义：不重试，直接跌到回退链下一个 provider
+    # (如 agentplan 额度耗尽 -> 同 model 的 -coding 兜底)，否则每次调用都白等
+    # 2/5/10s(patient 档更是白等 5 分钟起步)。
+    if any(code in s for code in ("402", "401", "400", "insufficient", "invalid api",
+                                  "quotaexceeded")):
         return False
     return (
         "529" in s or "overloaded" in s
@@ -124,17 +159,6 @@ def get_presets() -> list[dict]:
             "model":    p["model"],
             "api_key":  key[:8] + "****" + key[-4:] if len(key) > 12 else "****",
         })
-    # Claude Code 本地 provider（特殊：无 base_url/api_key，走子进程）。available
-    # 反映本机是否装/登录了 claude；local_only 提示前端它在服务器上不可用。
-    out.append({
-        "id":         _CLAUDE_CODE,
-        "label":      "Claude Code (本地 Opus 4.8)",
-        "base_url":   "local-cli",
-        "model":      _claude_code_model(),
-        "api_key":    "本地登录",
-        "available":  _claude_code_available(),
-        "local_only": True,
-    })
     return out
 
 
@@ -173,12 +197,14 @@ def _effective() -> dict:
     if provider and provider in _PRESETS:
         p = _PRESETS[provider]
         return {"provider": provider, "base_url": p["base_url"],
-                "api_key": p["api_key"], "model": p["model"]}
+                "api_key": p["api_key"], "model": p["model"],
+                "reasoning": p.get("reasoning", False)}
     return {
         "provider": provider or "custom",
         "base_url": cfg.get("base_url") or os.getenv("ARK_BASE_URL") or _DEFAULT_BASE_URL,
         "api_key":  cfg.get("api_key")  or os.getenv("ARK_API_KEY")  or _DEFAULT_API_KEY,
         "model":    cfg.get("model")    or os.getenv("AI_MODEL")     or _DEFAULT_MODEL,
+        "reasoning": False,
     }
 
 
@@ -189,30 +215,35 @@ def _fallback_chain(lead: str | None = None) -> list[dict]:
     it up. If the lead call fails (402/timeout/network/empty reply), chat() moves
     to the next entry. Returns list of {provider, base_url, api_key, model}.
 
-    ``lead`` — optional preset name (e.g. "minimax-m3") to force as the leading
+    ``lead`` — optional preset name (e.g. "glm5.2") to force as the leading
     provider for this call only, regardless of global config. The other presets
     still follow as fallbacks. Unknown name falls back to the effective provider.
     """
     if lead and lead in _PRESETS:
         p = _PRESETS[lead]
         eff = {"provider": lead, "base_url": p["base_url"],
-               "api_key": p["api_key"], "model": p["model"]}
+               "api_key": p["api_key"], "model": p["model"],
+               "reasoning": p.get("reasoning", False),
+               "disable_thinking": p.get("disable_thinking")}
     else:
         eff = _effective()
     chain = [eff]
-    seen_keys = {(eff["base_url"], eff["model"])}
+    seen_keys = {(eff["base_url"], eff["model"], eff["api_key"])}
     for name, p in _PRESETS.items():
-        key = (p["base_url"], p["model"])
+        # 按 (base_url, model, api_key) 三元组去重：让同 model 不同 appkey 的 -coding
+        # 兜底预设也能进链(agentplan 失败 -> 同 model 换 codingplan key 再试)。
+        key = (p["base_url"], p["model"], p.get("api_key") or "")
         if key in seen_keys:
             continue
-        # 跳过没有 api_key 的预设——MiniMax 是默认主力，DeepSeek 账号长期欠费且
-        # 多半没配 DEEPSEEK_API_KEY，空 key 进链只会每次抛 "Authentication Fails"
-        # 的噪声日志。配上 key 后它会自动重新作为兜底加入。
+        # 跳过没有 api_key 的预设——空 key 进链只会每次抛鉴权错误的噪声日志；
+        # 配上 key 后它会自动重新作为兜底加入。
         if not (p.get("api_key") or "").strip():
             continue
         seen_keys.add(key)
         chain.append({"provider": name, "base_url": p["base_url"],
-                      "api_key": p["api_key"], "model": p["model"]})
+                      "api_key": p["api_key"], "model": p["model"],
+                      "reasoning": p.get("reasoning", False),
+                      "disable_thinking": p.get("disable_thinking")})
     return chain
 
 
@@ -368,45 +399,19 @@ def get_llm_stats() -> dict:
     }
 
 
-# ── Claude Code 本地 CLI provider ────────────────────────────────────────────────
-# 走本机已登录的 Claude Code（Opus 4.8 订阅），用子进程 `claude -p` 一次性出文。
-# 仅本地可用：服务器上没有 claude 二进制 / 未登录 → _claude_code_available() 为 False，
-# chat() 自动跌回 HTTP 链（MiniMax）。无需在服务器做任何特殊处理。
-#
-# 关键坑：本项目 .env 把 ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL 借给了 MiniMax
-# （指向 api.minimaxi.com）。若把这些变量原样传给 claude 子进程，claude 会用
-# MiniMax 的 key/url 而非本机 OAuth 登录 → 既不是 Opus 也会鉴权乱。故子进程环境
-# 必须**剥掉** ANTHROPIC_* 这些变量，强制 claude 回退到它自己存储的订阅登录。
-_CLAUDE_CODE = "claude-code"
-# 子进程并发上限：Opus 子进程重，产业链 MAP 阶段会并发上百次，无上限会瞬间起一堆
-# claude 进程拖垮本机。给一个偏小的闸门，超出的排队。可经环境变量覆盖。
-_CC_CONCURRENCY = int(os.getenv("QF_CLAUDE_CODE_CONCURRENCY") or 3)
-_cc_sem: asyncio.Semaphore | None = None
-# 在中性临时目录里跑，避免 claude 自动发现并加载本项目的 CLAUDE.md / auto-memory /
-# 钩子，污染产业链分析的上下文，也更快。
-_CC_WORKDIR = Path(tempfile.gettempdir()) / "qf_claude_code"
-# 子进程默认超时（秒）：Opus 推理较慢，产业链 REDUCE 合成给足时间。
-_CC_TIMEOUT = float(os.getenv("QF_CLAUDE_CODE_TIMEOUT") or 300)
-
-
-def _claude_code_bin() -> str | None:
-    """返回 claude CLI 路径（QF_CLAUDE_CODE_BIN 覆盖，否则 PATH 查找）。"""
-    explicit = os.getenv("QF_CLAUDE_CODE_BIN")
-    if explicit and Path(explicit).exists():
-        return explicit
-    return shutil.which("claude")
-
-
-def _claude_code_model() -> str:
-    return os.getenv("QF_CLAUDE_CODE_MODEL") or "claude-opus-4-8"
-
-
 # ── 模型质量分级（MAP 阶段缓存复用判定）─────────────────────────────────────────
 # 缓存里记录了抽取时所用模型；本轮要复用时，只要缓存模型质量 ≥ 目标即可复用，
 # 不降级重跑。等级数字越大越好。有序列表(子串→分)便于以后扩展新模型；命中
-# 第一个即返回。子串匹配大小写不敏感，能覆盖带后缀的名字(如 "...(cc)")。
+# 第一个即返回。子串匹配大小写不敏感，能覆盖带后缀的名字(如 "...-v2")。
 _MODEL_TIERS: list[tuple[str, int]] = [
-    ("opus",     100),
+    # flash 设 115(高于 glm-5.2/kimi 的 110)：MAP 缓存命中条件是 cached_tier >=
+    # want_tier，同分不会重抽。注意子串匹配按序命中，("glm-5.3-flash", 115)
+    # 必须排在 ("glm", 110) 之前。满血 glm-5.3 预设已删(2026-12-08)，("glm-5.3",
+    # 120) 行随之移除——旧缓存行存的是数字 tier(120>=115)仍可复用，不受影响。
+    ("glm-5.3-flash",  115),  # flash 快档：高于 5.2/kimi(110)，
+                       # kimi 时代旧缓存(110)会重抽，满血 5.3 时代(120)可复用
+    ("kimi",      110),   # kimi-k3 推理模型，与 glm5.2 同档(逐篇精读高质量)
+    ("glm",       110),   # glm-5.2 推理模型，逐篇精读质量优于 minimax/deepseek，设最高档(>opus历史100)
     ("deepseek",  60),
     ("minimax",   50),
 ]
@@ -424,136 +429,156 @@ def model_tier(model: str) -> int:
 def provider_to_model(provider: str | None) -> str:
     """给定 provider 名，返回它实际会使用的 model 名(供上层算 want_tier)。
 
-    - "claude-code" → 本机 Claude Code 模型
-    - 已知预设名     → 该预设的 model
+    - 已知预设名 → 该预设的 model
     - 其它(None/custom/未知) → 全局 effective model
     """
-    if provider == _CLAUDE_CODE:
-        return _claude_code_model()
     if provider and provider in _PRESETS:
         return _PRESETS[provider]["model"]
     return get_model()
 
 
-def _claude_code_available() -> bool:
-    """本机是否可用 Claude Code provider（二进制存在且未被显式禁用）。"""
-    if os.getenv("QF_DISABLE_CLAUDE_CODE"):
+# ── 按调用点(caller)配置 provider ──────────────────────────────────────────────
+# 已知 AI 调用点目录：供后台「按调用点配置模型」逐项展示。
+#   default  该 caller 的模块默认 provider(未在后台单独覆盖时使用)；""=跟随全局
+#   group_field  归属的语义化配置字段(map_provider/reduce_provider/chat_provider)，
+#                作为「组默认」--配一次即对该组所有 caller 生效，caller_providers 可单点覆盖
+#   group    前端分组展示用
+# 新增 AI 调用点只需在此登记一行，chat() 会自动按 caller 解析 provider，无需改调用处。
+CALLER_CATALOG: list[dict] = [
+    # ── 晨报 / 复盘（默认跟随全局 provider）──
+    {"caller": "morning_analysis",    "label": "晨报·盘前分析",  "group": "晨报/复盘"},
+    {"caller": "morning_review",      "label": "晨报·盘中复盘",  "group": "晨报/复盘"},
+    {"caller": "morning_overview",    "label": "晨报·全天概览",  "group": "晨报/复盘"},
+    {"caller": "morning_overnight",   "label": "晨报·隔夜外盘",  "group": "晨报/复盘"},
+    {"caller": "morning_overnight_fb","label": "晨报·隔夜快报",  "group": "晨报/复盘"},
+    {"caller": "morning_brief",       "label": "晨报·晨会简报",  "group": "晨报/复盘"},
+    {"caller": "review_brief",        "label": "复盘·简报",     "group": "晨报/复盘"},
+    {"caller": "review_clues",        "label": "复盘·线索",     "group": "晨报/复盘"},
+    {"caller": "home_review",         "label": "首页·复盘摘要",  "group": "晨报/复盘"},
+    {"caller": "overview_brief",      "label": "大盘·AI解读",   "group": "晨报/复盘"},
+    # ── 产业链（MAP/REDUCE 组默认空=跟随全局；可在组默认或单点单独配）──
+    {"caller": "industry_map",       "label": "产业链·MAP抽取",   "group": "产业链", "group_field": "map_provider",
+     # MAP =量大、逐篇抽取的结构化 JSON 任务，预算仅 8192：推理模型思考烧预算且慢
+     # (旧 dsv4f 关思考快档 3.3s 级，2026-12-08 用户指示全站统一 glm-5.3-flash 后撤，
+     # 慢化由 refine 墙钟/熔断护栏兜底)；后台 map_provider/caller_providers 仍可覆盖。
+     "default": "glm5.3f"},
+    {"caller": "industry_research",  "label": "产业链·REDUCE合成","group": "产业链",    "group_field": "reduce_provider"},
+    {"caller": "industry_seed",      "label": "产业链·种子标的",  "group": "产业链",    "group_field": "reduce_provider"},
+    {"caller": "industry_segstock",  "label": "产业链·细分标的",  "group": "产业链",    "group_field": "reduce_provider"},
+    {"caller": "industry_instlogic", "label": "产业链·机构逻辑",  "group": "产业链",    "group_field": "reduce_provider"},
+    {"caller": "industry_decision",  "label": "产业链·决策建议",  "group": "产业链",    "group_field": "reduce_provider"},
+    # ── 选股 / 个股（默认跟随全局）──
+    {"caller": "ai_picks",          "label": "AI选股",        "group": "选股/个股"},
+    {"caller": "stock_thesis",      "label": "个股·投资逻辑",  "group": "选股/个股"},
+    {"caller": "stock_analysis",    "label": "个股·分析",     "group": "选股/个股"},
+    {"caller": "stock_profile",     "label": "个股·画像",     "group": "选股/个股"},
+    {"caller": "stock_onepager",    "label": "个股·一页纸",    "group": "选股/个股"},
+    {"caller": "stock_suggestion",  "label": "个股·建议",     "group": "选股/个股"},
+    # ── 新闻 / 资讯 ──
+    {"caller": "news_ai",           "label": "新闻·摘要",     "group": "新闻/资讯"},
+    {"caller": "news_sentiment_ai", "label": "新闻·情感",     "group": "新闻/资讯"},
+    {"caller": "cls_summary_ai",    "label": "财联社·摘要",    "group": "新闻/资讯"},
+    {"caller": "feishu_summary",    "label": "飞书·摘要",     "group": "新闻/资讯"},
+    {"caller": "feishu_summary_cont","label": "飞书·续写",    "group": "新闻/资讯"},
+    {"caller": "qq_ocr",            "label": "QQ群·截图整理",  "group": "新闻/资讯",
+     "default": "glm5.3f"},
+    {"caller": "feishu_ocr",        "label": "飞书·截图整理",  "group": "新闻/资讯",
+     "default": "glm5.3f"},
+    # ── 季报 ──
+    {"caller": "quarterly_concept_logic","label": "季报·概念逻辑","group": "季报"},
+    {"caller": "quarterly_preincrease", "label": "季报·预增分析","group": "季报"},
+    {"caller": "quarterly_preloss",     "label": "季报·预减分析","group": "季报"},
+    # ── 策略 ──
+    {"caller": "yaml_generate",     "label": "YAML·生成",     "group": "策略"},
+    {"caller": "yaml_strategy",     "label": "YAML·策略分析",  "group": "策略"},
+    {"caller": "strategy_editor",   "label": "策略编辑器",     "group": "策略"},
+    # ── 对话（chat_provider 组：空=跟随全局）──
+    {"caller": "chat",              "label": "AI对话",        "group": "对话/其它", "group_field": "chat_provider"},
+    {"caller": "chat_screen",       "label": "对话·股票筛选",  "group": "对话/其它", "group_field": "chat_provider"},
+    {"caller": "chat_suggest",      "label": "对话·追问建议",  "group": "对话/其它", "group_field": "chat_provider"},
+    # ── 其它（原硬编码默认）──
+    {"caller": "crowding_insight",   "label": "板块·拥挤洞察",  "group": "对话/其它"},
+    {"caller": "price_surge_analysis","label": "异动·分析",    "group": "对话/其它"},
+    {"caller": "wl_ai_diagnose",     "label": "自选·诊断",     "group": "对话/其它"},
+    {"caller": "wl_ai_group",        "label": "自选·分组",     "group": "对话/其它"},
+    {"caller": "blog_title",         "label": "博客·标题",     "group": "对话/其它"},
+]
+
+_CALLER_INFO: dict[str, dict] = {c["caller"]: c for c in CALLER_CATALOG}
+
+
+def _resolve_caller_provider(caller: str) -> str:
+    """解析某调用点应使用的 provider(预设名)，供 chat() 在未显式传 provider 时自动取值。
+
+    per-caller 单点覆盖优先：caller_providers[caller] -> 组默认(map/reduce/chat_provider)
+    -> catalog 模块默认 -> 全局 -> 默认预设。
+
+    兼容：env QF_RESEARCH_MAP_PROVIDER / 旧 research_provider 字段仍作回退。
+    """
+    cfg = _load_config()
+    cp = cfg.get("caller_providers") or {}
+    v = (cp.get(caller) or "").strip()
+    if v:
+        return v
+    info = _CALLER_INFO.get(caller)
+    if info:
+        gf = info.get("group_field")
+        if gf:
+            gv = (cfg.get(gf) or "").strip()
+            if gv:
+                return gv
+        # env / 旧字段向后兼容
+        if caller == "industry_map":
+            ev = (os.getenv("QF_RESEARCH_MAP_PROVIDER") or "").strip()
+            if ev:
+                return ev
+        if caller in ("industry_research", "industry_seed",
+                      "industry_segstock", "industry_instlogic", "industry_decision"):
+            rv = (cfg.get("research_provider") or "").strip()
+            if rv:
+                return rv
+        d = (info.get("default") or "").strip()
+        if d:
+            return d
+    return (cfg.get("provider") or "").strip() or _DEFAULT_PRESET
+
+
+def get_caller_catalog() -> list[dict]:
+    """返回调用点目录 + 每项当前生效 provider，供后台展示。per-caller 单点覆盖优先。"""
+    cfg = _load_config()
+    cp = cfg.get("caller_providers") or {}
+    out = []
+    for c in CALLER_CATALOG:
+        out.append({**c, "current": _resolve_caller_provider(c["caller"]),
+                    "overridden": bool((cp.get(c["caller"]) or "").strip())})
+    return out
+
+
+def get_map_provider() -> str:
+    """产业链 MAP(逐篇抽取) 专用 provider；等价于 industry_map 调用点的解析结果。"""
+    return _resolve_caller_provider("industry_map")
+
+
+def get_reduce_provider() -> str:
+    """产业链 REDUCE(汇总合成) 专用 provider；等价于 industry_research 调用点的解析结果。"""
+    return _resolve_caller_provider("industry_research")
+
+
+def get_chat_provider() -> str | None:
+    """AI对话专用 provider：仅当后台显式配置(caller_providers['chat'] 或 chat_provider)
+    时返回，否则 None=用全局链（chat() 内部会再按 caller 解析一次，结果一致）。"""
+    cfg = _load_config()
+    cp = cfg.get("caller_providers") or {}
+    v = (cp.get("chat") or cfg.get("chat_provider") or "").strip()
+    return v or None
+
+
+def is_reasoning_provider(provider: str | None) -> bool:
+    """该 provider 是否推理模型（流式先吐 reasoning_content、思考占 max_tokens 预算）。
+    供 chat 路由决定是否放大输出预算。未知/None/custom -> False。"""
+    if not provider:
         return False
-    return _claude_code_bin() is not None
-
-
-def _cc_child_env() -> dict:
-    """子进程环境：剥掉被 MiniMax 借用的 ANTHROPIC_* 变量，强制走本机订阅登录。"""
-    env = dict(os.environ)
-    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN",
-              "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
-              "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"):
-        env.pop(k, None)
-    return env
-
-
-async def _claude_code_chat(system: str, user: str, max_tokens: int,
-                            caller: str, account: str | None,
-                            timeout: float | None) -> str:
-    """用 `claude -p` 子进程出文，返回正文。失败抛异常以触发 HTTP 回退。"""
-    bin_path = _claude_code_bin()
-    if not bin_path:
-        raise RuntimeError("claude code CLI not found")
-    global _cc_sem
-    if _cc_sem is None:
-        _cc_sem = asyncio.Semaphore(_CC_CONCURRENCY)
-    try:
-        _CC_WORKDIR.mkdir(parents=True, exist_ok=True)
-    except Exception:
-        pass
-
-    model = _claude_code_model()
-    # 长/多行 system **不能走命令行**：Windows 下 claude.CMD(batch wrapper) 经 cmd.exe
-    # 解析，system 里的换行/超长会截断参数行、丢失后面的 --output-format json → claude
-    # 退回默认 text 格式吐 markdown，json.loads 当场失败。故把 system 写**临时文件**用
-    # --system-prompt-file 传（每次调用独立文件名，MAP 并发也安全），命令行只剩短参数。
-    #
-    # 超大 user（REDUCE 几万字全量摘要）同样不能走 stdin：Windows pipe / claude CLI
-    # 内部对超大 stdin 有限制，会导致 exit 1 或截断。阈值以上改为把 user 追写进
-    # system 文件（磁盘读取无大小限制），stdin 只传一句短指令。
-    _LARGE_USER = 20_000  # chars
-    fd, sys_path = tempfile.mkstemp(dir=str(_CC_WORKDIR), prefix="sys_", suffix=".txt")
-    os.close(fd)
-    if len(user) > _LARGE_USER:
-        Path(sys_path).write_text(
-            system + "\n\n===以下是分析所需数据（请基于此生成JSON报告）===\n\n" + user,
-            encoding="utf-8",
-        )
-        stdin_bytes = "请严格按照system prompt中的schema输出JSON，不输出其他内容。".encode("utf-8")
-    else:
-        Path(sys_path).write_text(system, encoding="utf-8")
-        stdin_bytes = user.encode("utf-8")
-    args = [
-        bin_path, "-p",
-        "--system-prompt-file", sys_path,
-        "--model", model,
-        "--output-format", "json",
-        "--no-session-persistence",
-        "--setting-sources", "",      # 不加载 user/project/local 设置
-        "--disable-slash-commands",   # 关掉 skills
-        "--tools", "",                # 禁用全部工具 → 纯文本生成，不读盘不跑命令
-    ]
-
-    try:
-        async with _cc_sem:
-            proc = await asyncio.create_subprocess_exec(
-                *args,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(_CC_WORKDIR),
-                env=_cc_child_env(),
-            )
-            try:
-                out, err = await asyncio.wait_for(
-                    proc.communicate(input=stdin_bytes),
-                    timeout=timeout or _CC_TIMEOUT,
-                )
-            except asyncio.TimeoutError:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-                raise RuntimeError("claude code CLI timed out")
-    finally:
-        try:
-            os.unlink(sys_path)
-        except Exception:
-            pass
-
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"claude code CLI exit {proc.returncode}: {err.decode('utf-8', 'ignore')[:200]}")
-
-    raw_out = out.decode("utf-8", "ignore")
-    try:
-        data = json.loads(raw_out)
-    except json.JSONDecodeError:
-        # 仍非 JSON（理论上不应再发生）→ 报清晰错误带输出头，便于定位
-        raise RuntimeError(f"claude code non-JSON output (head={raw_out[:120]!r})")
-    if data.get("is_error"):
-        raise RuntimeError(f"claude code error: {str(data.get('result'))[:200]}")
-    text = data.get("result") or ""
-    if not str(text).strip():
-        raise RuntimeError("empty reply from claude code")
-
-    usage = data.get("usage") or {}
-    in_tok = int(usage.get("input_tokens") or 0) + int(usage.get("cache_read_input_tokens") or 0)
-    out_tok = int(usage.get("output_tokens") or 0)
-    _record_cost(caller=caller, model=f"{model} (cc)",
-                 input_tokens=in_tok, output_tokens=out_tok, user=account)
-    return text
-
-
-def get_research_provider() -> str | None:
-    """产业链分析专用 provider（后台 research_provider 配置）；空=用全局链。"""
-    p = (_load_config().get("research_provider") or "").strip()
-    return p or None
+    return bool(_PRESETS.get(provider, {}).get("reasoning"))
 
 
 # ── Chat interface ─────────────────────────────────────────────────────────────
@@ -570,6 +595,7 @@ async def chat(
     patient: bool = False,
     cancel_cb=None,
     on_wait=None,
+    disable_reasoning: bool = False,
 ) -> str:
     """Send a chat message and return the assistant reply text.
 
@@ -583,10 +609,10 @@ async def chat(
             background/system tasks.
         timeout: Per-request timeout override (seconds). Defaults to the tight
             bulk-safe limit; pass a larger value for slow single-shot jobs.
-        provider: Optional preset name (e.g. "minimax-m3") to lead the call with,
+        provider: Optional preset name (e.g. "glm5.2") to lead the call with,
             ignoring global config for this call only. Other presets still back
-            it up as fallbacks. Special value "claude-code" routes to the local
-            Claude Code CLI (Opus 4.8); unavailable (e.g. on server) → HTTP chain.
+            it up as fallbacks. Unknown/unavailable names fall back to the
+            effective global provider.
         patient: 开启「耐心重试」档——过载/429 限流时按 _PATIENT_BACKOFF 长等待重试
             （每 5 分钟→每半小时，~6.5h 上限），让后台长任务(MAP/REDUCE)扛过限流不中断。
             短任务勿开（会把请求阻塞很久）。
@@ -594,19 +620,16 @@ async def chat(
             CancelledError 干净退出（避免长睡眠期间无法中断）。
         on_wait: 每个等待分片回调一次（心跳），用于刷新任务 updated_at，防长等待被僵尸
             TTL 误判清理。
+        disable_reasoning: 推理模型专用--传 True 时对该 provider 关掉思考
+            (glm-5.2 plan 端点发 thinking=disabled；glm-5.3 及 coding 端点关不掉，
+            走 omit 放大 max_tokens 留余量)。给内部 JSON 生成调用(选股解析/追问建议)
+            用：这类调用 max_tokens 很小，思考会吃光预算致正文为空。非推理 provider 忽略。
     """
-    # Claude Code 本地 provider：显式请求或全局配置选中时优先走它（本地 Opus 4.8）。
-    # 图文消息 CLI 不便传，直接跳过走 HTTP。本机不可用（服务器）则静默跌回 HTTP 链。
-    want_cc = (provider == _CLAUDE_CODE) or (
-        provider is None and _effective().get("provider") == _CLAUDE_CODE)
-    if want_cc and not images and _claude_code_available():
-        try:
-            return await _claude_code_chat(system, user, max_tokens, caller, account, timeout)
-        except Exception as e:
-            logger.warning(f"ai chat: claude-code provider failed ({type(e).__name__}: "
-                           f"{str(e)[:120]}); falling back to HTTP chain for caller={caller}")
-
-    chain = _fallback_chain(None if provider == _CLAUDE_CODE else provider)
+    # 未显式指定 provider 时，按 caller 自动解析（后台「按调用点配置」单点覆盖
+    # -> 组默认 -> 模块默认 -> 全局）。这样所有调用点无需传 provider 即可被后台独立配置。
+    if not provider:
+        provider = _resolve_caller_provider(caller)
+    chain = _fallback_chain(provider)
     last_err: Exception | None = None
 
     for idx, prov in enumerate(chain):
@@ -641,14 +664,29 @@ async def chat(
                     })
             else:
                 content = user
-            return client.chat.completions.create(
-                model=model,
-                max_tokens=max_tokens,
-                messages=[
+            # 推理模型 + 内部 JSON 调用：关掉思考，避免思考吃光小 max_tokens 预算致正文空。
+            # 仅对 reasoning 预设传 thinking 参数，避免给非推理 provider(未来若接入)
+            # 塞未知字段触发 400。
+            # 注意:eff_max_tokens 必须在 kwargs 构造之前赋值,否则读先于写 ->
+            # UnboundLocalError(cannot access local variable 'eff_max_tokens')。
+            eff_max_tokens = max_tokens
+            kwargs = {
+                "model": model,
+                "max_tokens": eff_max_tokens,
+                "messages": [
                     {"role": "system", "content": system},
                     {"role": "user",   "content": content},
                 ],
-            )
+            }
+            if disable_reasoning and prov.get("reasoning"):
+                if prov.get("disable_thinking") == "omit":
+                    # coding 端点关不掉思考 -> 不发 thinking 参数，并放大 max_tokens
+                    # 给思考留余量(+16384，上限 128000=GLM 硬顶)，防思考烧满致正文空。
+                    eff_max_tokens = min(128000, max_tokens + 16384)
+                    kwargs["max_tokens"] = eff_max_tokens
+                else:
+                    kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+            return client.chat.completions.create(**kwargs)
 
         try:
             # 过载(529/overloaded)是临时的 → 对**同一 provider** 退避重试，
@@ -674,7 +712,7 @@ async def chat(
                     raise
 
             if is_anthropic:
-                # 仅取 text 块；带思考的模型(如 MiniMax)会先返回 thinking 块，
+                # 仅取 text 块；带思考的模型会先返回 thinking 块，
                 # 它没有 text 内容，需跳过，否则正文会被漏掉/拼成空。
                 text = ""
                 for block in resp.content:
@@ -692,6 +730,11 @@ async def chat(
 
             # 空回复也视为失败，触发回退（如某模型思考占满 token 返回空正文）
             if not text.strip():
+                fr = getattr(resp.choices[0], "finish_reason", None) if not is_anthropic else None
+                logger.warning(
+                    f"ai chat: empty reply from {prov.get('provider')} ({model}): "
+                    f"finish={fr} in={input_tokens} out={output_tokens} "
+                    f"caller={caller} max_tokens={max_tokens}")
                 raise RuntimeError("empty reply from model")
 
             _record_cost(caller=caller, model=model,
@@ -717,15 +760,16 @@ async def chat(
 # ── Streaming chat (multi-turn) ──────────────────────────────────────────────────
 
 def _stream_chain(messages: list[dict], system: str, max_tokens: int, caller: str,
-                  account: str | None = None):
-    """Blocking generator: yield text deltas, trying the fallback chain.
+                  account: str | None = None, lead: str | None = None):
+    """Blocking generator: yield typed deltas {"type":"content"|"reasoning","delta":str},
+    trying the fallback chain. 推理模型(GLM-5.2)先吐 reasoning(思考)再吐 content(正文)。
 
     `messages` is the multi-turn history [{role: user|assistant, content: str}, ...]
     WITHOUT the system message (passed separately). Falls back to the next provider
     only if the current one fails *before* emitting any token; a mid-stream failure
     just ends (partial text already sent — can't cleanly switch providers).
     """
-    chain = _fallback_chain()
+    chain = _fallback_chain(lead)
     last_err: Exception | None = None
 
     for idx, prov in enumerate(chain):
@@ -734,8 +778,8 @@ def _stream_chain(messages: list[dict], system: str, max_tokens: int, caller: st
         is_anthropic = _is_anthropic_url(prov["base_url"])
 
         # 过载退避重试：只要还**没吐出任何 token**，过载类错误就对同一 provider
-        # 退避重试(对齐非流式 chat() 的策略)，避免 MiniMax 高峰首 token 失败就
-        # 立刻跌到欠费的 DeepSeek。一旦已 emit，则不能干净重来(会重复)，直接 raise。
+        # 退避重试(对齐非流式 chat() 的策略)，避免高峰首 token 失败就
+        # 立刻跌到回退链下一个备用预设。一旦已 emit，则不能干净重来(会重复)，直接 raise。
         for attempt in range(_OVERLOAD_RETRIES + 1):
             emitted = False
             in_tok = out_tok = 0
@@ -748,7 +792,7 @@ def _stream_chain(messages: list[dict], system: str, max_tokens: int, caller: st
                         for text in stream.text_stream:
                             if text:
                                 emitted = True
-                                yield text
+                                yield {"type": "content", "delta": text}
                         final = stream.get_final_message()
                         in_tok = final.usage.input_tokens
                         out_tok = final.usage.output_tokens
@@ -760,10 +804,18 @@ def _stream_chain(messages: list[dict], system: str, max_tokens: int, caller: st
                     )
                     for chunk in resp:
                         if chunk.choices:
-                            delta = chunk.choices[0].delta.content
-                            if delta:
+                            d = chunk.choices[0].delta
+                            # 推理模型(GLM-5.2)先吐 reasoning_content(思考)，再吐 content(正文)
+                            r = getattr(d, "reasoning_content", None)
+                            if r is None:
+                                r = (getattr(d, "model_extra", None) or {}).get("reasoning_content")
+                            if r:
                                 emitted = True
-                                yield delta
+                                yield {"type": "reasoning", "delta": r}
+                            c = d.content
+                            if c:
+                                emitted = True
+                                yield {"type": "content", "delta": c}
                         usage = getattr(chunk, "usage", None)
                         if usage:
                             in_tok = getattr(usage, "prompt_tokens", 0) or in_tok
@@ -814,13 +866,18 @@ async def chat_stream(
     max_tokens: int = 2048,
     caller: str = "chat",
     account: str | None = None,
+    provider: str | None = None,
 ):
-    """Async generator yielding text deltas for a multi-turn conversation.
+    """Async generator yielding typed deltas for a multi-turn conversation.
+
+    Yields dicts {"type": "content"|"reasoning", "delta": str} (见 _stream_chain)。
+    推理模型会先 yield 一批 reasoning(思考过程) 再 yield content(正文)。
 
     Bridges the blocking SDK stream onto the event loop via a queue so the
     FastAPI handler can `async for` over deltas without blocking the loop.
 
     ``account`` attributes token usage to a username for the admin console.
+    ``provider`` optional preset name to lead the stream (e.g. "glm5.2" for chat).
     """
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -828,7 +885,8 @@ async def chat_stream(
 
     def _produce():
         try:
-            for delta in _stream_chain(messages, system, max_tokens, caller, account):
+            for delta in _stream_chain(messages, system, max_tokens, caller, account,
+                                       lead=provider):
                 loop.call_soon_threadsafe(queue.put_nowait, delta)
         except Exception as e:  # noqa: BLE001
             loop.call_soon_threadsafe(queue.put_nowait, _StreamErr(e))

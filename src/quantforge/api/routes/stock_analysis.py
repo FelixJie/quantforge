@@ -545,6 +545,30 @@ def _fetch_momentum(symbol: str, days: int = 180) -> dict:
     # 估值风险 + 研报一致目标价（需外部数据，放在 API 层组装，保持核心模块纯净）
     _enrich_valuation_risk(symbol, result, last_close)
     _enrich_consensus_target(symbol, result, last_close)
+
+    # 主力行为识别:出货(放量滞涨)+ 承接(回调缩量有托),共用同一份 bars/资金流。
+    # 资金流为空时各自退化为纯量价判定(仍可用,只是不区分资金方向)。异常时
+    # 降级为"数据不可用",不影响主流程。
+    try:
+        from quantforge.data.storage import db_cache
+        from quantforge.analysis.mainforce import (
+            detect_discharge, detect_support, MainForceConfig, SupportConfig,
+            detect_accumulation, detect_control, AccumulationConfig, ControlConfig,
+            compose_intent,
+        )
+        cf = db_cache.capital_flow_load(symbol, limit=120)
+        result["mainforce"] = {
+            "discharge": detect_discharge(bars, MainForceConfig(), capital_flow=cf),
+            "support": detect_support(bars, SupportConfig(), capital_flow=cf),
+            "accumulation": detect_accumulation(bars, AccumulationConfig(), capital_flow=cf),
+            "control": detect_control(bars, ControlConfig(), capital_flow=cf),
+        }
+        result["mainforce"]["intent"] = compose_intent(result["mainforce"])
+    except Exception:
+        _mf_fallback = {"detected": False, "level": "低", "score": 0,
+                        "reasons": [], "msg": "资金流数据不可用", "metrics": {}}
+        result["mainforce"] = {"discharge": _mf_fallback, "support": _mf_fallback, "accumulation": _mf_fallback, "control": _mf_fallback,
+            "intent": {"score": 0, "label": "➖ 主力观望", "msg": "资金流数据不可用,无法判断主力意图", "breakdown": {}}}
     return result
 
 
@@ -1184,7 +1208,8 @@ async def get_profile(
 
     try:
         raw = await chat(_PROFILE_SYSTEM, context, max_tokens=900,
-                         caller="stock_profile", account=account, timeout=60)
+                         caller="stock_profile", account=account, timeout=60,
+                         disable_reasoning=True)
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"信息栏生成失败: {e}")
 

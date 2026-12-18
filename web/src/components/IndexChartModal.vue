@@ -120,14 +120,21 @@ function onKey(e) { if (e.key === 'Escape') emit('close') }
 
 // ── 分时图：价+均价主图(左价/右涨跌幅%) + 量副图 ─────────────────
 const fenshiOption = computed(() => {
-  const pts = fenshi.value.points
+  const raw = fenshi.value.points
+  if (!raw.length) return {}
+  const base = fenshi.value.pre_close || raw[0]?.price || 0
+  // 固定完整交易日横轴(09:30-11:30+13:00-15:00)，过滤轴外点；未到的时刻留空(不拉长曲线)。
+  const fullTimes = TA.fullTradeMinutes()
+  const fullSet = new Set(fullTimes.map(t => t.replace(':', '')))
+  const pts = raw.filter(p => fullSet.has((p.time || '').replace(':', '')))
   if (!pts.length) return {}
-  const base = fenshi.value.pre_close || pts[0]?.price || 0
-  const times = pts.map(p => p.time.length === 4 ? p.time.slice(0, 2) + ':' + p.time.slice(2) : p.time)
+  const times = pts.map(p => p.time)
+  const align = arr => TA.alignToMinutes(times, arr, fullTimes)
   const prices = pts.map(p => p.price)
   // 均价线：点位按成交量加权的累计均价(同花顺口径)，含义正确不受"手/股"单位影响
   let cumPV = 0, cumV = 0
   const avgs = pts.map(p => { const v = p.volume || 0; cumPV += p.price * v; cumV += v; return cumV ? +(cumPV / cumV).toFixed(2) : p.price })
+  const pricesF = align(prices), avgsF = align(avgs)
   const isUp = (prices[prices.length - 1] ?? base) >= base
   const range = Math.max(...prices.map(p => Math.abs(p - base)), ...avgs.map(a => Math.abs(a - base)), base * 0.001)
   const main = isUp ? UP : DOWN
@@ -138,7 +145,7 @@ const fenshiOption = computed(() => {
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross' },
       backgroundColor: '#fff', borderColor: GRID, textStyle: { color: '#1e293b', fontSize: 11 },
       formatter: ps => {
-        const pp = ps.find(x => x.seriesName === '点位'); if (!pp) return ''
+        const pp = ps.find(x => x.seriesName === '点位'); if (!pp || pp.value == null) return ''
         const ap = ps.find(x => x.seriesName === '均价')
         const chg = (pp.value - base) / base * 100
         let h = `${pp.name}<br/>点位 <b style="color:${pp.value >= base ? UP : DOWN}">${pp.value}</b> (${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%)`
@@ -151,9 +158,9 @@ const fenshiOption = computed(() => {
       { left: 60, right: 60, top: '78%', height: '16%' },
     ],
     xAxis: [
-      { type: 'category', data: times, gridIndex: 0, boundaryGap: false,
+      { type: 'category', data: fullTimes, gridIndex: 0, boundaryGap: false,
         axisLabel: { show: false }, axisLine: { lineStyle: { color: GRID } }, axisTick: { show: false } },
-      { type: 'category', data: times, gridIndex: 1, boundaryGap: false,
+      { type: 'category', data: fullTimes, gridIndex: 1, boundaryGap: false,
         axisLabel: { color: AXIS, fontSize: 9 }, axisLine: { lineStyle: { color: GRID } }, axisTick: { show: false } },
     ],
     yAxis: [
@@ -168,43 +175,62 @@ const fenshiOption = computed(() => {
         axisLabel: { color: pctColor, fontSize: 10, formatter: v => `${v >= 0 ? '+' : ''}${(+v).toFixed(2)}%` } },
     ],
     series: [
-      { name: '点位', type: 'line', data: prices, xAxisIndex: 0, yAxisIndex: 0, showSymbol: false, z: 3,
+      { name: '点位', type: 'line', data: pricesF, xAxisIndex: 0, yAxisIndex: 0, showSymbol: false, z: 3,
+        connectNulls: false,
         lineStyle: { color: main, width: 1.3 },
         areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
           colorStops: [{ offset: 0, color: main + '33' }, { offset: 1, color: main + '00' }] } },
         markLine: { silent: true, symbol: 'none', lineStyle: { color: BASE_LINE, type: 'dashed' }, data: [{ yAxis: base }],
           label: { formatter: `昨收 ${base}`, color: AXIS, fontSize: 9, position: 'insideStartTop' } } },
-      { name: '均价', type: 'line', data: avgs, xAxisIndex: 0, yAxisIndex: 0, showSymbol: false, z: 2,
-        lineStyle: { color: AVG, width: 1 } },
-      { name: '量', type: 'bar', data: pts.map(p => p.volume), xAxisIndex: 1, yAxisIndex: 1,
-        itemStyle: { color: p => (prices[p.dataIndex] >= (p.dataIndex > 0 ? prices[p.dataIndex - 1] : base) ? UP : DOWN) + '99' } },
+      { name: '均价', type: 'line', data: avgsF, xAxisIndex: 0, yAxisIndex: 0, showSymbol: false, z: 2,
+        connectNulls: false, lineStyle: { color: AVG, width: 1 } },
+      { name: '量', type: 'bar', data: align(pts.map(p => p.volume)), xAxisIndex: 1, yAxisIndex: 1,
+        itemStyle: { color: p => { const v = pricesF[p.dataIndex]; if (v == null) return GRID; const pv = p.dataIndex > 0 ? pricesF[p.dataIndex - 1] : base; return (v >= (pv ?? base) ? UP : DOWN) + '99' } } },
     ],
   }
 })
 
-// ── K线图：蜡烛 + MA5/10/20 + 量副图 + 缩放 ──────────────────────
+// ── K线图：蜡烛 + MA5/10/20 + 量副图 + 缩放（同花顺式：右轴 + 最新价牌）──
 const klineOption = computed(() => {
   const b = bars.value
   if (!b.length || period.value === 'fenshi') return {}
   const dates = b.map(x => x.date || x.datetime)
   const candle = b.map(x => [x.open, x.close, x.low, x.high])
 
+  // 最新价虚线 + 右端价格牌(颜色随最后一根方向)
+  const lastBar = b[b.length - 1]
+  const lastBase = b[b.length - 2]?.close ?? lastBar.open
+  const lastDir = lastBar.close >= lastBase ? UP : DOWN
+
   const series = [{
     name: 'K', type: 'candlestick', data: candle, xAxisIndex: 0, yAxisIndex: 0,
     itemStyle: { color: UP, color0: DOWN, borderColor: UP, borderColor0: DOWN },
+    markLine: { silent: true, symbol: 'none', animation: false,
+      lineStyle: { color: lastDir, type: 'dashed', width: 1, opacity: 0.55 },
+      data: [{ yAxis: lastBar.close,
+        label: { formatter: () => Number(lastBar.close).toFixed(2), position: 'insideEndTop',
+          backgroundColor: lastDir, color: '#fff', padding: [1.5, 5], borderRadius: 3,
+          fontSize: 10, fontFamily: 'DIN Alternate, Bahnschrift, sans-serif', distance: 4 } }] },
   }]
-  const mas = [[5, '#b45309'], [10, '#16a34a'], [20, '#2563eb']]
+  // MA 配色对齐同花顺经典:5黄/10蓝/20紫
+  const mas = [[5, '#e8a825'], [10, '#5478c4'], [20, '#b45cc8']]
   for (const [n, color] of mas) {
     series.push({ name: `MA${n}`, type: 'line', data: TA.MA(TA.closes(b), n),
       xAxisIndex: 0, yAxisIndex: 0, showSymbol: false, lineStyle: { color, width: 1 } })
   }
   series.push({ name: '量', type: 'bar', data: b.map(x => x.volume), xAxisIndex: 1, yAxisIndex: 1,
-    itemStyle: { color: p => (b[p.dataIndex].close >= b[p.dataIndex].open ? UP : DOWN) + '99' } })
+    barWidth: '62%',
+    itemStyle: { color: p => (b[p.dataIndex].close >= b[p.dataIndex].open ? UP : DOWN) + 'aa' } })
 
   return {
     backgroundColor: BG, animation: false,
-    tooltip: { trigger: 'axis', axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }] },
-      backgroundColor: '#fff', borderColor: GRID, textStyle: { color: '#1e293b', fontSize: 11 },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }],
+        lineStyle: { color: '#b6c2d6' }, crossStyle: { color: '#b6c2d6' },
+        label: { backgroundColor: '#3d4a63', fontSize: 10 } },
+      backgroundColor: 'rgba(255,255,255,0.96)', borderColor: '#e8ecf3', borderWidth: 1,
+      padding: [7, 10],
+      textStyle: { color: '#17233d', fontSize: 11 },
+      extraCssText: 'box-shadow: 0 4px 14px rgba(23,32,54,0.12); border-radius: 6px;',
       formatter: ps => {
         if (!ps?.length) return ''
         let html = `<div style="font-weight:600;margin-bottom:2px">${ps[0].axisValue}</div>`
@@ -221,24 +247,34 @@ const klineOption = computed(() => {
       } },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
     grid: [
-      { left: 64, right: 16, top: 12, height: '60%' },
-      { left: 64, right: 16, top: '76%', height: '14%' },
+      { left: 10, right: 58, top: 12, height: '60%' },
+      { left: 10, right: 58, top: '76%', height: '14%' },
     ],
     xAxis: [
       { type: 'category', data: dates, gridIndex: 0, boundaryGap: true,
+        axisTick: { show: false },
         axisLine: { lineStyle: { color: GRID } }, axisLabel: { show: false } },
       { type: 'category', data: dates, gridIndex: 1, boundaryGap: true,
+        axisTick: { show: false },
         axisLine: { lineStyle: { color: GRID } }, axisLabel: { color: AXIS, fontSize: 10 } },
     ],
     yAxis: [
-      { scale: true, gridIndex: 0, splitLine: { lineStyle: { color: GRID } },
-        axisLabel: { color: AXIS, fontSize: 10 }, axisLine: { show: false } },
-      { scale: true, gridIndex: 1, splitNumber: 2, splitLine: { show: false },
+      { scale: true, gridIndex: 0, position: 'right', splitLine: { lineStyle: { color: GRID } },
+        axisLabel: { color: AXIS, fontSize: 10, fontFamily: 'DIN Alternate, Bahnschrift, sans-serif' }, axisLine: { show: false } },
+      { scale: true, gridIndex: 1, position: 'right', splitNumber: 2, splitLine: { show: false },
         axisLabel: { color: AXIS, fontSize: 9 }, axisLine: { show: false } },
     ],
     dataZoom: [
       { type: 'inside', xAxisIndex: [0, 1], start: zoomStart.value, end: 100 },
-      { type: 'slider', xAxisIndex: [0, 1], height: 16, bottom: 6, start: zoomStart.value, end: 100 },
+      { type: 'slider', xAxisIndex: [0, 1], height: 15, bottom: 5, start: zoomStart.value, end: 100,
+        borderColor: '#e8ecf3', backgroundColor: 'transparent',
+        fillerColor: 'rgba(37,99,235,0.07)',
+        handleStyle: { color: '#fff', borderColor: '#9fb0cc' },
+        moveHandleStyle: { color: '#c9d5e8' },
+        dataBackground: { lineStyle: { color: '#dfe6f2' }, areaStyle: { color: 'rgba(37,99,235,0.05)' } },
+        selectedDataBackground: { lineStyle: { color: '#2563eb' }, areaStyle: { color: 'rgba(37,99,235,0.10)' } },
+        textStyle: { color: '#74839f', fontSize: 9 },
+        brushSelect: false },
     ],
     series,
   }
@@ -315,7 +351,7 @@ const klineOption = computed(() => {
   .icm-overlay { padding: 0; align-items: flex-end; }
   .icm-modal { width: 100%; max-height: 92vh; border-radius: 14px 14px 0 0; }
   .icm-canvas, .icm-loading { height: 340px; }
-  .icm-head { padding: 12px 14px 8px; gap: 10px; }
+  .icm-head { padding: 12px 14px 8px; gap: 10px; flex-wrap: wrap; }
   .icm-price { font-size: 16px; }
   .icm-tabs { padding: 8px 12px; }
 }

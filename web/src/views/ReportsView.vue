@@ -3,7 +3,7 @@
     <!-- ══ 顶栏 ══════════════════════════════════════════════ -->
     <div class="rpt-header">
       <div class="header-left">
-        <h2 class="rpt-title">研报</h2>
+        <h2 class="rpt-title">研报 <span class="qf-en">Research Reports</span></h2>
         <div class="status-pills">
           <span class="pill">个股 {{ status.stock_count?.toLocaleString?.() ?? '—' }} 篇</span>
           <span class="pill">行业 {{ status.industry_count?.toLocaleString?.() ?? '—' }} 篇</span>
@@ -413,5 +413,10 @@ onMounted(() => { loadStatus(); load() })
   .header-right { width: 100%; }
   .search-box { flex: 1; max-width: none; }
   .card-title { white-space: normal; }
+  /* 阅读弹层转全屏，避免小屏被遮罩边距挤扁 */
+  .reader-mask { padding: 0; }
+  .reader-panel { height: 100vh; border-radius: 0; }
+  .reader-head { flex-wrap: wrap; }
+  .reader-body { padding: 14px 16px; }
 }
 </style>

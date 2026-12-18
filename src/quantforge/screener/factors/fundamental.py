@@ -88,6 +88,22 @@ def compute_momentum_factor(df: pd.DataFrame) -> pd.Series:
     return pd.Series(np.nan, index=df.index, name="factor_momentum")
 
 
+def compute_intraday_pos_factor(df: pd.DataFrame) -> pd.Series:
+    """Intraday position = (price - low) / (high - low).
+
+    Where the close sits within the day's range. 1 = closed at the high
+    (buyers in full control), 0 = closed at the low (sellers dumped into
+    close). Range-normalized, so unlike raw change_pct it does NOT chase
+    one-day pumps (a +300% IPO and a +2% steady grinder both score by
+    *where* they closed, not *how much* they moved).
+    """
+    required = ("price", "high", "low")
+    if all(c in df.columns for c in required):
+        rng = (df["high"] - df["low"]).where(lambda x: x > 0)
+        return ((df["price"] - df["low"]) / rng).rename("factor_intraday_pos")
+    return pd.Series(np.nan, index=df.index, name="factor_intraday_pos")
+
+
 def compute_size_factor(df: pd.DataFrame) -> pd.Series:
     """Small-cap factor: -log(market_cap). Higher score for smaller caps.
 
@@ -205,6 +221,14 @@ FACTOR_REGISTRY: dict[str, dict] = {
         "label": "动量 (近期涨跌)",
         "description": "近期价格涨跌幅，正动量趋势得分更高。JoinQuant研究显示A股动量效应显著。",
         "default_weight": 0.20,
+        "higher_is_better": True,
+        "data_source": "实时行情",
+    },
+    "intraday_pos": {
+        "fn": compute_intraday_pos_factor,
+        "label": "日内强势 (收位)",
+        "description": "收盘价位于当日最高-最低区间的位置。越接近1说明买方掌控越强、尾盘不砸盘；区间归一化后不追逐单日暴涨，比裸涨跌幅更稳健。",
+        "default_weight": 0.00,
         "higher_is_better": True,
         "data_source": "实时行情",
     },

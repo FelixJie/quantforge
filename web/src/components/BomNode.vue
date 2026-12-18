@@ -24,7 +24,7 @@
         :title="s.reason || ''"
       >
         <span class="chip-tier" v-if="s.tier">{{ tierLabel(s.tier) }}</span>
-        <span class="chip-name">{{ s.name }}</span>
+        <span class="chip-name" :class="{ 'stock-link': s.code }" @click="goStock(s.code)">{{ s.name }}</span>
         <span class="chip-code mono">{{ s.code }}</span>
         <span class="chip-q mono" v-if="info(s.code) && info(s.code).price != null">¥{{ info(s.code).price }}</span>
         <span class="chip-q mono" v-if="info(s.code) && info(s.code).change_pct != null" :class="chg(info(s.code).change_pct)">{{ pct(info(s.code).change_pct) }}</span>
@@ -49,7 +49,10 @@
 
 <script setup>
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { useWatchlistStore } from '../stores/watchlist'
+
+const router = useRouter()
 
 const props = defineProps({
   node: { type: Object, required: true },
@@ -82,6 +85,8 @@ const absShareText = computed(() => {
 
 function info(code) { return props.stockInfo?.[code] || null }
 function add(s) { if (!wl.isInWatchlist(s.code)) wl.addToWatchlist({ code: s.code, name: s.name }) }
+// 不加自选也能点开看个股详情
+function goStock(code) { if (code) window.open(router.resolve(`/stock/${code}`).href, '_blank') }
 // 标的定位：龙头 / 弹性
 function tierKey(t) {
   if (!t) return ''
@@ -146,6 +151,9 @@ function pct(v) { return v == null ? '-' : (v > 0 ? '+' : '') + v + '%' }
 .bn-chip.elastic .chip-tier { background: rgba(217,119,6,.16); color: #d97706; }
 .bn-chip.other .chip-tier { background: var(--bg-hover); color: var(--text-3); }
 .chip-name { font-weight: 600; color: var(--text-1); }
+/* 点个股名称直接看详情，无需先加自选 */
+.chip-name.stock-link { cursor: pointer; transition: color .15s; }
+.chip-name.stock-link:hover { color: var(--accent); text-decoration: underline; }
 .chip-code { font-size: 11px; color: var(--text-3); }
 .chip-q { font-size: 11px; color: var(--text-2); }
 .chip-add {
@@ -163,5 +171,7 @@ function pct(v) { return v == null ? '-' : (v > 0 ? '+' : '') + v + '%' }
   .bn-track { display: none; }
   .bn-body { margin-left: 10px; padding-left: 8px; }
   .bn-stocks { padding-left: 12px; }
+  /* 加号按钮扩大点击区到 28x28 */
+  .chip-add { width: 28px; height: 28px; font-size: 15px; }
 }
 </style>

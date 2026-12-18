@@ -50,20 +50,34 @@ const LlmStatsView = () => import('./views/LlmStatsView.vue')
 const VerifyView = () => import('./views/VerifyView.vue')
 const VerifyDetailView = () => import('./views/VerifyDetailView.vue')
 const MarketHubView = () => import('./views/MarketHubView.vue')
+const SectorCrowdingView = () => import('./views/SectorCrowdingView.vue')
+const SectorLeadersView = () => import('./views/SectorLeadersView.vue')
+const OversoldView = () => import('./views/OversoldView.vue')
+const OverheatView = () => import('./views/OverheatView.vue')
+const SentimentMonitorView = () => import('./views/SentimentMonitorView.vue')
+const LianbanView = () => import('./views/LianbanView.vue')
 const WatchlistView = () => import('./views/WatchlistView.vue')
 const StockCompareView = () => import('./views/StockCompareView.vue')
 const IndustryResearchDashboard = () => import('./views/IndustryResearchDashboard.vue')
 const BlogView = () => import('./views/BlogView.vue')
 const FenchuanView = () => import('./views/FenchuanView.vue')
 const FeishuView = () => import('./views/FeishuView.vue')
+const DailySummaryView = () => import('./views/DailySummaryView.vue')
 const ReportsView = () => import('./views/ReportsView.vue')
 const ClsTelegraphView = () => import('./views/ClsTelegraphView.vue')
 const StockPage = () => import('./views/StockPage.vue')
 const ChatView = () => import('./views/ChatView.vue')
 const AdminView = () => import('./views/AdminView.vue')
-// 晨报 + 复盘合并为「每日报告」单页（内部标签切换）；旧 MorningView/ReviewView 保留备用。
+// 晨报 + 复盘合并为「每日报告」单页（内部标签切换）。
 const DailyReportView = () => import('./views/DailyReportView.vue')
 const PriceSurgeView = () => import('./views/PriceSurgeView.vue')
+const TrendPredictionView = () => import('./views/TrendPredictionView.vue')
+const NationalTeamView = () => import('./views/NationalTeamView.vue')
+const FactorResearchView = () => import('./views/FactorResearchView.vue')
+const QuantPipelineView = () => import('./views/QuantPipelineView.vue')
+const UsMapView = () => import('./views/UsMapView.vue')
+const MarketOverviewView = () => import('./views/MarketOverviewView.vue')
+const AiMaterialsView = () => import('./views/AiMaterialsView.vue')
 
 // ECharts 不在此全局注册：图表页各自 `import VChart from './charts'`，
 // 避免 echarts 进首包（见 src/charts.js）。
@@ -72,11 +86,19 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/auth', component: AuthView },
-    { path: '/', component: Dashboard },
+    { path: '/', component: () => import('./investment/Terminal.vue') },
+    { path: '/a-share', component: Dashboard },
+    { path: '/market-overview', component: MarketOverviewView },
     { path: '/report', component: DailyReportView },
     { path: '/morning', component: DailyReportView },
     { path: '/review', component: DailyReportView },
     { path: '/market-hub', component: MarketHubView },
+    { path: '/sector-crowding', component: SectorCrowdingView },
+    { path: '/sector-leaders', component: SectorLeadersView },
+    { path: '/oversold', component: OversoldView },
+    { path: '/overheat', component: OverheatView },
+    { path: '/sentiment-monitor', component: SentimentMonitorView },
+    { path: '/lianban', component: LianbanView },
     // 个股详情副页（内容区整页切换，带返回按钮，侧边栏无入口）
     { path: '/stock/:code', component: StockPage },
     // 旧深链兼容 → 副页
@@ -101,20 +123,29 @@ const router = createRouter({
     { path: '/stock-compare', component: StockCompareView },
     { path: '/industry-research', component: IndustryResearchDashboard },
     { path: '/blog', component: BlogView },
-    { path: '/fenchuan', component: FenchuanView },
+    // 公众号（纷传）暂时下线 2026-11-25，恢复时解开（FenchuanView 懒加载保留在上方）
+    // { path: '/fenchuan', component: FenchuanView },
     { path: '/feishu', component: FeishuView },
+    { path: '/daily-summary', component: DailySummaryView },
     { path: '/reports', component: ReportsView },
     // 管理后台 —— 仅 admin 账号可进入（路由守卫 + 后端 403 双重拦截）
     { path: '/admin', component: AdminView, meta: { requiresAdmin: true } },
     { path: '/price-surge', component: PriceSurgeView },
+    { path: '/trend', component: TrendPredictionView },
+    { path: '/national-team', component: NationalTeamView },
+    { path: '/factor-research', component: FactorResearchView },
+    { path: '/quant', component: QuantPipelineView },
+    { path: '/us-map', component: UsMapView },
+    { path: '/ai-materials', component: AiMaterialsView },  // AI物料价格(算力链上游)
+    { path: '/add-signal', redirect: '/ai-picks' },  // 补仓信号已并入 AI 推荐 tab
     // Legacy redirects
     { path: '/predictions', redirect: '/verify' },
     { path: '/strategy', redirect: '/screener' },
     { path: '/yaml-strategy', redirect: '/screener' },
     { path: '/editor', redirect: '/screener' },
-    { path: '/research', redirect: '/' },
-    { path: '/capital', redirect: '/' },
-    { path: '/signal', redirect: '/' },
+    { path: '/research', redirect: '/a-share' },
+    { path: '/capital', redirect: '/a-share' },
+    { path: '/signal', redirect: '/a-share' },
     { path: '/watchlist-verify', redirect: '/verify' },
   ],
 })
@@ -123,6 +154,10 @@ const pinia = createPinia()
 const app = createApp(App)
 app.use(pinia)
 app.use(router)
+// 全站 ECharts 默认主题:主题本体在 src/charts.js 里 registerTheme('qf-light')
+// (echarts 不进首包,主题注册跟随 charts.js 首次 import 时执行)。
+// vue-echarts 通过 inject('ecTheme') 读取,所有 <v-chart> 自动套用。
+app.provide('ecTheme', 'qf-light')
 
 const authStore = useAuthStore()
 

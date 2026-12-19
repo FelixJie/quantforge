@@ -92,3 +92,7 @@ def test_live_snapshot_skips_exchange_holiday(monkeypatch):
     monkeypatch.setattr(ql._paper, "maybe_daily_snapshot", lambda *_args: called.append(True))
     ql._snapshot_if_due()
     assert called == []
+
+
+def test_pipeline_clock_uses_shanghai_timezone():
+    assert qp._now_cn().utcoffset() == _dt.timedelta(hours=8)

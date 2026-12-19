@@ -551,3 +551,22 @@ def test_t1_sellability_uses_shanghai_trade_date(monkeypatch):
     trade = P.execute_sell(state, "600519", 11.0)
     assert trade is not None
     assert trade["date"] == "2026-12-20"
+
+
+def test_sell_fails_closed_on_corrupt_lot_without_mutation():
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=100,
+    )
+    pos = state["positions"]["600519"]
+    pos["lots"][0]["price"] = float("nan")
+    pos["lots"][0]["date"] = "2000-01-01"
+    before_cash = state["cash"]
+    before_volume = pos["volume"]
+    before_lots = [dict(lot) for lot in pos["lots"]]
+
+    assert P.execute_sell(state, "600519", 11.0) is None
+    assert state["cash"] == before_cash
+    assert state["positions"]["600519"]["volume"] == before_volume
+    assert state["positions"]["600519"]["lots"] == before_lots

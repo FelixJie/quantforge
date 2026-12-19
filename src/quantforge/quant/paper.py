@@ -348,6 +348,10 @@ def _apply_sell(
     if not pos or not _finite_positive(pos.get("volume")) or not _finite_positive(price):
         return None
     _migrate_position(pos)
+    audit_issues = audit_portfolio(state)
+    if audit_issues:
+        logger.error(f"paper.sell {code}: ledger audit failed: {audit_issues}")
+        return None
     today = date_str or _today_cn()
     avail = _available_volume(pos, today)
     if avail <= 0:

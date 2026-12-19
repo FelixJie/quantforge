@@ -213,3 +213,21 @@ def test_backtest_rejects_invalid_config(kwargs):
     result = bt_mod.run_quant_backtest(**args)
     assert result["error"] == "invalid backtest parameters"
 
+
+
+def test_compute_stats_reports_risk_adjusted_metrics_and_expectancy():
+    curve = [{"date": "2025-01-01", "equity": 100_000}, {"date": "2025-01-02", "equity": 102_000}, {"date": "2025-01-03", "equity": 99_000}, {"date": "2025-01-04", "equity": 105_000}]
+    trades = [{"side": "sell", "realized_pnl": 2_000}, {"side": "sell", "realized_pnl": -500}, {"side": "buy", "realized_pnl": 0}]
+    stats = bt_mod._compute_stats(curve, trades, 100_000, {"positions": {}, "realized_pnl": 1_500})
+    for key in ("sortino", "cagr_pct", "annualized_volatility_pct", "calmar", "expectancy_per_sell", "gross_profit", "gross_loss"):
+        assert key in stats
+    assert stats["expectancy_per_sell"] == 750
+    assert stats["gross_profit"] == 2000
+    assert stats["gross_loss"] == 500
+
+def test_compute_stats_handles_flat_curve_without_division_errors():
+    stats = bt_mod._compute_stats([{"date": "2025-01-01", "equity": 1000}], [], 1000, {"positions": {}})
+    assert stats["cagr_pct"] == 0
+    assert stats["annualized_volatility_pct"] == 0
+    assert stats["sortino"] == 0
+

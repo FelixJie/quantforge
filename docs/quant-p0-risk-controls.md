@@ -90,3 +90,8 @@ The historical proxy backtest ranks entries only from the previous available ses
 The backtest applies adverse execution slippage to both sides (default 5 basis points per side). Buys are priced above the signal price and sells below the stop/target trigger. Trade records retain the signal or trigger price and configured slippage.
 
 Portfolio constraints apply during simulation: maximum 10 concurrent positions, maximum 10% of equity per position, and maximum 60% aggregate market-value exposure by default. The response includes a `backtest_config` block to make assumptions visible. These are conservative simulation assumptions, not a guarantee of real execution quality.
+
+
+## Backtest risk statistics
+
+Backtest reports now include annualized volatility, CAGR, Sortino and Calmar ratios, plus per-sell expectancy and gross profit/loss. Ratios with undefined denominators safely return zero. These statistics complement (not replace) the underlying equity curve and trade-level records; short test windows should not be treated as statistically conclusive.

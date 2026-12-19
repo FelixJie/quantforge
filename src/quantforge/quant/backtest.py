@@ -325,15 +325,19 @@ def _compute_stats(equity_curve: list[dict], trades: list[dict],
             max_dd = min(max_dd, (e - peak) / peak)
     max_dd = abs(max_dd)
 
-    # 夏普(日收益)
-    sharpe = 0.0
-    if len(eqs) > 1:
-        rets = [(eqs[i] - eqs[i - 1]) / eqs[i - 1] for i in range(1, len(eqs)) if eqs[i - 1]]
-        if rets:
-            import statistics
-            mu = statistics.mean(rets)
-            sd = statistics.pstdev(rets) if len(rets) > 1 else 0.0
-            sharpe = (mu / sd) * (252 ** 0.5) if sd > 0 else 0.0
+    # 日收益风险指标：Sharpe、Sortino、年化波动率、CAGR、Calmar。
+    import statistics
+    rets = [(eqs[i] - eqs[i - 1]) / eqs[i - 1]
+            for i in range(1, len(eqs)) if eqs[i - 1] > 0]
+    mu = statistics.mean(rets) if rets else 0.0
+    sd = statistics.pstdev(rets) if len(rets) > 1 else 0.0
+    sharpe = (mu / sd) * (252 ** 0.5) if sd > 0 else 0.0
+    annualized_vol = sd * (252 ** 0.5)
+    downside = [min(r, 0.0) ** 2 for r in rets]
+    downside_dev = (sum(downside) / len(downside)) ** 0.5 if downside else 0.0
+    sortino = (mu / downside_dev) * (252 ** 0.5) if downside_dev > 0 else 0.0
+    cagr = ((final / initial) ** (252 / len(rets)) - 1) if rets and initial > 0 and final > 0 else 0.0
+    calmar = cagr / max_dd if max_dd > 0 else 0.0
 
     # 胜率(卖单)
     sells = [t for t in trades if t.get("side") == "sell"]
@@ -353,12 +357,19 @@ def _compute_stats(equity_curve: list[dict], trades: list[dict],
         "total_return_pct": round(total_return * 100, 2),
         "max_drawdown_pct": round(max_dd * 100, 2),
         "sharpe": round(sharpe, 3),
+        "sortino": round(sortino, 3),
+        "cagr_pct": round(cagr * 100, 2),
+        "annualized_volatility_pct": round(annualized_vol * 100, 2),
+        "calmar": round(calmar, 3),
         "win_rate_pct": round(win_rate * 100, 1),
         "n_trades": len(trades),
         "n_buys": len([t for t in trades if t.get("side") == "buy"]),
         "n_sells": n_sells,
         "avg_win": round(avg_win, 2),
         "avg_loss": round(avg_loss, 2),
+        "expectancy_per_sell": round(sum(t.get("realized_pnl", 0) for t in sells) / n_sells, 2) if n_sells else 0.0,
+        "gross_profit": round(sum_win, 2),
+        "gross_loss": round(sum_loss, 2),
         "profit_factor": round(profit_factor, 2) if profit_factor != float("inf") else None,
         "n_open_positions": len(state.get("positions", {})),
         "realized_pnl": round(state.get("realized_pnl", 0.0), 2),

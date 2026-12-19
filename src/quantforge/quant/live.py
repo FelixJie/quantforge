@@ -19,6 +19,7 @@ import asyncio
 import datetime as _dt
 import math
 import os
+from zoneinfo import ZoneInfo
 
 from loguru import logger
 
@@ -80,6 +81,7 @@ MAX_DAILY_LOSS_PCT = _safe_float("QF_QUANT_MAX_DAILY_LOSS_PCT", 0.03, 0.005, 0.2
 MAX_DRAWDOWN_PCT = _safe_float("QF_QUANT_MAX_DRAWDOWN_PCT", 0.15, 0.02, 0.50)
 MAX_QUOTE_AGE_SEC = _safe_int("QF_QUANT_MAX_QUOTE_AGE_SEC", 180, 30, 1800)
 QUOTE_FUTURE_TOLERANCE_SEC = 30
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 def _kill_switch_enabled() -> bool:
@@ -90,11 +92,16 @@ def _kill_switch_enabled() -> bool:
 # ──────────────────────────── 时段 ────────────────────────────
 
 def _now() -> _dt.datetime:
-    return _dt.datetime.now()
+    """统一使用 A 股交易所时区，避免 UTC/美西服务器本地时区影响交易时段。"""
+    return _dt.datetime.now(_SHANGHAI)
 
 def is_market_open(now: _dt.datetime | None = None) -> bool:
     """盘中:工作日 9:25-11:30 或 13:00-15:00。"""
     now = now or _now()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=_SHANGHAI)
+    else:
+        now = now.astimezone(_SHANGHAI)
     if not _calendar.is_a_share_trading_day(now.date()):
         return False
     t = now.time()
@@ -104,6 +111,7 @@ def is_market_open(now: _dt.datetime | None = None) -> bool:
 def _fresh_quote_prices(quotes: dict, now: _dt.datetime | None = None) -> dict[str, float]:
     """只接受时间戳新鲜、价格有限且为正数的行情快照。"""
     now = now or _now()
+    now = now.replace(tzinfo=_SHANGHAI) if now.tzinfo is None else now.astimezone(_SHANGHAI)
     prices: dict[str, float] = {}
     for code, quote in (quotes or {}).items():
         if not isinstance(quote, dict):
@@ -111,8 +119,10 @@ def _fresh_quote_prices(quotes: dict, now: _dt.datetime | None = None) -> dict[s
         try:
             price = float(quote.get("price"))
             updated = _dt.datetime.fromisoformat(str(quote.get("updated_at") or ""))
-            if updated.tzinfo is not None:
-                updated = updated.astimezone().replace(tzinfo=None)
+            updated = (
+                updated.replace(tzinfo=_SHANGHAI)
+                if updated.tzinfo is None else updated.astimezone(_SHANGHAI)
+            )
             age = (now - updated).total_seconds()
         except (TypeError, ValueError, OverflowError):
             continue
@@ -342,7 +352,7 @@ def ensure_portfolio() -> dict:
 def _snapshot_if_due() -> None:
     """工作日 15:00 后每日一条收盘快照(权益曲线 + 历史记录)。幂等。"""
     now = _now()
-    if now.weekday() >= 5 or now.hour < 15:
+    if not _calendar.is_a_share_trading_day(now.date()) or now.hour < 15:
         return
     state = _paper.load_portfolio()
     if not state or state.get("status") != "running":

@@ -1,0 +1,62 @@
+# QuantForge P0 risk controls
+
+This note documents the first safety layer for the virtual trading loop in
+`quantforge.live`. These controls are engineering guardrails, not a claim that
+the strategy is profitable or suitable for live brokerage execution.
+
+## Defaults
+
+| Setting | Default | Accepted range / behavior |
+|---|---:|---|
+| `QF_QUANT_MAX_POSITIONS` | 10 | 1–100; 0 is invalid and falls back to 10 |
+| `QF_QUANT_MAX_POS_PCT` | 0.10 | 0.01–1.00 |
+| `QF_QUANT_RISK_PCT` | 0.01 | 0.0001–0.05 |
+| `QF_QUANT_MAX_TOTAL_POS_PCT` | 0.60 | 0.10–1.00 |
+| `QF_QUANT_MAX_DAILY_LOSS_PCT` | 0.03 | 0.005–0.20 |
+| `QF_QUANT_MAX_DRAWDOWN_PCT` | 0.15 | 0.02–0.50 |
+| `QF_QUANT_MAX_QUOTE_AGE_SEC` | 180 | 30–1800 |
+| `QF_QUANT_KILL_SWITCH` | 0 | Set to 1/true/on to block new buys |
+
+Invalid, non-finite, or out-of-range numeric settings fall back to their safe
+code defaults and emit a warning. The kill switch is read dynamically, so it
+can block new entries without restarting the process.
+
+## Quote freshness
+
+The live loop only uses quote rows with:
+- a parseable `updated_at` timestamp;
+- a finite, positive `price`;
+- an age no greater than `QF_QUANT_MAX_QUOTE_AGE_SEC`;
+- no timestamp more than 30 seconds in the future.
+
+A missing or stale quote for any existing holding blocks new entries because
+portfolio exposure and equity cannot be safely estimated. Invalid quotes are
+not used for mark-to-market or stop/target decisions; therefore quote-source
+availability remains essential for timely exits.
+
+## Circuit breakers
+
+- Total market value of existing holdings plus the proposed buy must remain
+  within `QF_QUANT_MAX_TOTAL_POS_PCT` of current equity.
+- Daily loss is measured against the latest prior-day portfolio snapshot. If
+  no prior snapshot exists, the initial capital is used only when the portfolio
+  itself was started today; otherwise daily loss is not inferred from an
+  unreliable baseline.
+- Maximum drawdown is measured against the highest recorded daily snapshot or
+  initial capital.
+- A daily-loss or drawdown breach is latched in the portfolio's `risk_halt`
+  field and blocks future entries. Existing exit checks continue to run.
+- The operator kill switch blocks new entries dynamically; existing exit checks
+  continue to run.
+
+## Operational cautions
+
+1. These protections apply to the virtual trading loop; they do not protect a
+   separate broker integration unless that integration independently enforces
+   equivalent controls.
+2. Stale quotes are rejected, but a rejected quote cannot trigger a stop-loss
+   or take-profit. Monitor quote ingestion and alert on stale snapshots.
+3. A latched `risk_halt` requires operator review before the virtual portfolio
+   is allowed to open new positions again. Do not clear it automatically.
+4. Run the targeted GitHub Actions tests and review the PR diff before merging.
+5. No production deployment or real-money trading action is part of this PR.

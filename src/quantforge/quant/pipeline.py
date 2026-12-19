@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import datetime as _dt
 import os
-from typing import Any
+from zoneinfo import ZoneInfo
 
 from loguru import logger
 
@@ -24,10 +24,17 @@ from quantforge.quant.signals import collect_all
 from quantforge.quant.fusion import fuse, DEFAULT_WEIGHTS
 from quantforge.quant.report import build_report
 from quantforge.quant.signals import _BENCHMARK_CODE
+from quantforge.quant.calendar import is_a_share_trading_day
 
 # cache_entries TTL:7 天
 _TTL = 7 * 86400
 _CATEGORY = "quant_pipeline"
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def _now_cn() -> _dt.datetime:
+    """调度、交易日期和状态时间统一使用上海时区。"""
+    return _dt.datetime.now(_SHANGHAI)
 
 STAGES = ["signals", "fusion", "register", "report", "done"]
 
@@ -102,8 +109,8 @@ def _new_status(date_str: str) -> dict:
     return {
         "date": date_str,
         "stage": "init",
-        "started_at": _dt.datetime.now().isoformat(timespec="seconds"),
-        "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        "started_at": _now_cn().isoformat(timespec="seconds"),
+        "updated_at": _now_cn().isoformat(timespec="seconds"),
         "finished_at": None,
         "error": None,
         "n_candidates": 0,
@@ -115,33 +122,37 @@ def _new_status(date_str: str) -> dict:
 def _touch(status: dict, stage: str) -> float:
     """标记进入某阶段,返回该阶段开始时间戳(用于算耗时)。"""
     status["stage"] = stage
-    status["updated_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+    status["updated_at"] = _now_cn().isoformat(timespec="seconds")
     if stage != "done":
         status["finished_at"] = None
-    return _dt.datetime.now().timestamp()
+    return _now_cn().timestamp()
 
 
 def _finish_stage(status: dict, stage: str, t0: float) -> None:
-    status["durations"][stage] = round(_dt.datetime.now().timestamp() - t0, 2)
-    status["updated_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+    status["durations"][stage] = round(_now_cn().timestamp() - t0, 2)
+    status["updated_at"] = _now_cn().isoformat(timespec="seconds")
 
 
 # ──────────────────────────── 调度时序 ────────────────────────────
 
 def _is_weekday(d: _dt.datetime) -> bool:
-    return d.weekday() < 5  # Mon-Fri
+    """兼容旧函数名；实际按上交所交易日历判断，节假日不运行。"""
+    return is_a_share_trading_day(d.date())
 
 
 def _next_run_time(now: _dt.datetime) -> _dt.datetime:
-    """下一个运行时刻:工作日 15:30(可配);当天已过则次日。周末跳到周一。"""
+    """下一个运行时刻:下一个 A 股交易日 15:30(可配);跳过周末和法定休市日。"""
     target = now.replace(hour=_start_hour(), minute=_start_minute(), second=0, microsecond=0)
     if now < target and _is_weekday(now):
         return target
     # 找下一个工作日
     d = now + _dt.timedelta(days=1)
-    while not _is_weekday(d):
+    # 日历数据缺失/越界时 fail closed；避免错误配置导致调度器无限循环。
+    for _ in range(370):
+        if _is_weekday(d):
+            return d.replace(hour=_start_hour(), minute=_start_minute(), second=0, microsecond=0)
         d += _dt.timedelta(days=1)
-    return d.replace(hour=_start_hour(), minute=_start_minute(), second=0, microsecond=0)
+    raise RuntimeError("XSHG calendar returned no trading session within 370 days")
 
 
 def _is_post_close(now: _dt.datetime) -> bool:
@@ -195,7 +206,15 @@ async def run_once(date_str: str | None = None, force: bool = False) -> dict:
     Returns:
         最终 status dict。
     """
-    date_str = date_str or _dt.date.today().isoformat()
+    date_str = date_str or _now_cn().date().isoformat()
+    # 手动 force 可用于补录/回放；普通调度和 API 调用不得在休市日生成信号。
+    try:
+        run_date = _dt.date.fromisoformat(date_str)
+    except ValueError as exc:
+        raise ValueError(f"date_str must be YYYY-MM-DD: {date_str!r}") from exc
+    if not force and not is_a_share_trading_day(run_date):
+        logger.info(f"quant.pipeline: {date_str} is not an XSHG session; skip")
+        return {"date": date_str, "stage": "skipped", "reason": "non_trading_day"}
 
     # 幂等:已完成且非强制 -> 直接返回已有状态
     existing = _load_status(date_str)
@@ -254,7 +273,7 @@ async def run_once(date_str: str | None = None, force: bool = False) -> dict:
 
         # ── done ──
         _touch(status, "done")
-        status["finished_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+        status["finished_at"] = _now_cn().isoformat(timespec="seconds")
         _save_status(date_str, status)
         logger.info(f"quant.pipeline: done {date_str}, {len(ranked)} candidates, "
                     f"{n_registered} tracked")
@@ -263,7 +282,7 @@ async def run_once(date_str: str | None = None, force: bool = False) -> dict:
     except Exception as exc:  # noqa: BLE001
         status["stage"] = "error"
         status["error"] = f"{type(exc).__name__}: {exc}"
-        status["updated_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+        status["updated_at"] = _now_cn().isoformat(timespec="seconds")
         _save_status(date_str, status)
         logger.exception(f"quant.pipeline: FAILED {date_str} at {status['stage']}: {exc}")
         return status
@@ -273,7 +292,7 @@ async def run_once(date_str: str | None = None, force: bool = False) -> dict:
 
 async def _startup_catchup() -> None:
     """启动补跑:若今天是工作日且已过收盘且当日未完成,立刻跑一遍。"""
-    now = _dt.datetime.now()
+    now = _now_cn()
     if not _is_weekday(now) or not _is_post_close(now):
         return
     today = now.date().isoformat()
@@ -298,14 +317,14 @@ async def run_forever() -> None:
                 f"(daily {_start_hour():02d}:{_start_minute():02d} on weekdays)")
     while True:
         try:
-            now = _dt.datetime.now()
+            now = _now_cn()
             target = _next_run_time(now)
             sleep_s = (target - now).total_seconds()
             if sleep_s > 0:
                 logger.debug(f"quant.pipeline: next run at {target}, sleeping {sleep_s:.0f}s")
                 await asyncio.sleep(sleep_s)
             # 到点再校验工作日(防周末/节假日)
-            fire = _dt.datetime.now()
+            fire = _now_cn()
             if _is_weekday(fire):
                 await run_once(fire.date().isoformat())
             await asyncio.sleep(60)

@@ -1010,6 +1010,42 @@ def get_stale(key: str) -> dict | None:
         return None
 
 
+def set_many(entries: list[tuple[str, Any, int, str]]) -> bool:
+    """Atomically upsert multiple cache keys in one SQLite transaction."""
+    try:
+        rows = [
+            (key, category, json.dumps(data, ensure_ascii=False, default=str),
+             _now_iso(), int(ttl))
+            for key, data, ttl, category in entries
+        ]
+        if not rows:
+            return True
+        with _write_lock:
+            conn = _conn()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.executemany(
+                    """
+                    INSERT INTO cache_entries(key, category, payload, fetched_at, ttl_seconds)
+                    VALUES(?, ?, ?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        category=excluded.category,
+                        payload=excluded.payload,
+                        fetched_at=excluded.fetched_at,
+                        ttl_seconds=excluded.ttl_seconds
+                    """,
+                    rows,
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return True
+    except Exception as exc:
+        logger.warning(f"db_cache.set_many failed: {exc}")
+        return False
+
+
 def set(
     key: str,
     data: Any,

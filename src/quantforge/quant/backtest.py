@@ -15,7 +15,8 @@
 from __future__ import annotations
 
 import datetime as _dt
-from typing import Any, Callable
+import math
+from typing import Callable
 
 from loguru import logger
 
@@ -54,7 +55,10 @@ def run_quant_backtest(
     initial_capital: float = 1_000_000.0,
     top_n: int = 10,
     risk_pct: float = 0.01,
-    max_pos_pct: float = 1.0,
+    max_pos_pct: float = 0.10,
+    max_positions: int = 10,
+    max_total_pos_pct: float = 0.60,
+    slippage_bps: float = 5.0,
     on_progress: ProgressFn | None = None,
 ) -> dict:
     """跑历史回测,返回 {equity_curve, trades, stats, summary}。
@@ -67,7 +71,22 @@ def run_quant_backtest(
         risk_pct / max_pos_pct: sizing 参数(同 live)。
         on_progress: 进度回调(done, total)。
     """
-    # 去空去重保序,不再限制标的数
+    try:
+        start_date = _dt.date.fromisoformat(start)
+        end_date = _dt.date.fromisoformat(end)
+        valid = (start_date <= end_date and math.isfinite(float(initial_capital)) and initial_capital > 0
+            and isinstance(top_n, int) and not isinstance(top_n, bool) and 1 <= top_n <= 500
+            and math.isfinite(float(risk_pct)) and 0 < risk_pct <= 0.05
+            and math.isfinite(float(max_pos_pct)) and 0 < max_pos_pct <= 1
+            and isinstance(max_positions, int) and not isinstance(max_positions, bool) and 1 <= max_positions <= 100
+            and math.isfinite(float(max_total_pos_pct)) and 0.10 <= max_total_pos_pct <= 1
+            and math.isfinite(float(slippage_bps)) and 0 <= slippage_bps <= 200)
+    except (TypeError, ValueError, OverflowError):
+        valid = False
+    if not valid:
+        return {"error": "invalid backtest parameters", "equity_curve": [], "trades": [], "stats": {}}
+
+    # 去空去重保序
     seen = set()
     codes = [c for c in codes if c and not (c in seen or seen.add(c))]
     if not codes:
@@ -121,17 +140,8 @@ def run_quant_backtest(
 
     prev_date: str | None = None
     for d in trading_dates:
-        # 当日 bar + 候选(用 prev_date 的 score 排序,避免 lookahead)
-        cand_scores: list[tuple[str, float]] = []
-        for code, sc in score_by.items():
-            sdate = prev_date or d
-            s = sc.get(sdate)
-            if s is None:
-                s = sc.get(d)  # 首日无 prev,用当日
-            if s is not None:
-                cand_scores.append((code, s))
-        cand_scores.sort(key=lambda x: x[1], reverse=True)
-        candidates = cand_scores[:top_n]
+        # 首个回测日没有前一交易日信号，不开仓；绝不回退到当日评分。
+        candidates = _rank_candidates(score_by, prev_date, top_n)
 
         # 4a. 卖出(持仓)
         for code in list(state["positions"].keys()):
@@ -148,8 +158,11 @@ def run_quant_backtest(
             elif target and high >= target:
                 reason, sell_price = "take_profit", float(target)
             if reason:
-                tr = _paper._apply_sell(state, code, sell_price, reason=reason, date_str=d)
+                execution_price = sell_price * (1 - slippage_bps / 10_000)
+                tr = _paper._apply_sell(state, code, execution_price, reason=reason, date_str=d)
                 if tr:
+                    tr["trigger_price"] = round(sell_price, 4)
+                    tr["slippage_bps"] = slippage_bps
                     trades.append(tr)
 
         # 4b. 买入(候选突破)
@@ -168,15 +181,28 @@ def run_quant_backtest(
             # 突破:high≥buy_level;不追>3%(open≤buy_level×1.03)
             if high < buy_level or op > buy_level * 1.03:
                 continue
-            buy_price = buy_level if op <= buy_level else op
+            raw_buy_price = buy_level if op <= buy_level else op
+            buy_price = raw_buy_price * (1 + slippage_bps / 10_000)
             levels = {"buy": buy_level, "stop": round(buy_level * 0.94, 3),
                       "target": round(buy_level * 1.12, 3)}
-            tr = _paper._apply_buy(
-                state, code, name_map.get(code, ""), buy_price, levels,
-                sources=["momentum"], reason="breakout",
-                risk_pct=risk_pct, max_pos_pct=max_pos_pct, date_str=d,
-            )
+            if len(state["positions"]) >= max_positions:
+                continue
+            mark_prices = {}
+            for held_code, held_pos in state["positions"].items():
+                held_bar = bars_by.get(held_code, {}).get(d) or _nearest_bar(bars_by.get(held_code, {}), d)
+                held_px = float(held_bar["close"]) if held_bar else last_close.get(held_code, held_pos["avg_price"])
+                mark_prices[held_code] = held_px
+            current_equity = state["cash"] + sum(p["volume"] * mark_prices[c] for c, p in state["positions"].items())
+            proposed_volume = _paper.compute_volume(current_equity, buy_price, levels["stop"], state["cash"], risk_pct, max_pos_pct)
+            current_exposure = sum(p["volume"] * mark_prices[c] for c, p in state["positions"].items())
+            if proposed_volume < _paper.LOT or current_exposure + proposed_volume * buy_price > current_equity * max_total_pos_pct:
+                continue
+            tr = _paper._apply_buy(state, code, name_map.get(code, ""), buy_price, levels,
+                sources=["momentum"], reason="breakout", volume=proposed_volume,
+                risk_pct=risk_pct, max_pos_pct=max_pos_pct, date_str=d)
             if tr:
+                tr["signal_price"] = round(raw_buy_price, 4)
+                tr["slippage_bps"] = slippage_bps
                 trades.append(tr)
 
         # 4c. 日权益(收盘 mark-to-market)
@@ -211,6 +237,9 @@ def run_quant_backtest(
         "equity_curve": equity_curve,
         "trades": trades[-2000:],  # 最多返 2000 条明细
         "stats": stats,
+        "backtest_config": {"top_n": top_n, "risk_pct": risk_pct, "max_pos_pct": max_pos_pct,
+            "max_positions": max_positions, "max_total_pos_pct": max_total_pos_pct,
+            "slippage_bps": slippage_bps, "lookahead_bias_guard": True},
         "n_days": len(trading_dates),
         "n_codes_used": len(bars_by),
         "bars_by_code": bars_by_code,  # 复盘用 K 线(有交易的标的)
@@ -224,6 +253,22 @@ def run_quant_backtest(
             f"{stats.get('n_trades', 0)} 笔"
         ),
     }
+
+
+def _rank_candidates(score_by: dict[str, dict[str, float]], asof_date: str | None, top_n: int) -> list[tuple[str, float]]:
+    """仅按已完成交易日的信号排序；无 as-of 日时返回空列表。"""
+    if not asof_date:
+        return []
+    ranked = []
+    for code, scores in score_by.items():
+        try:
+            score = float(scores.get(asof_date))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(score):
+            ranked.append((code, score))
+    ranked.sort(key=lambda item: (-item[1], item[0]))
+    return ranked[:top_n]
 
 
 # ──────────────────────────── momentum 评分映射 ────────────────────────────
@@ -280,15 +325,19 @@ def _compute_stats(equity_curve: list[dict], trades: list[dict],
             max_dd = min(max_dd, (e - peak) / peak)
     max_dd = abs(max_dd)
 
-    # 夏普(日收益)
-    sharpe = 0.0
-    if len(eqs) > 1:
-        rets = [(eqs[i] - eqs[i - 1]) / eqs[i - 1] for i in range(1, len(eqs)) if eqs[i - 1]]
-        if rets:
-            import statistics
-            mu = statistics.mean(rets)
-            sd = statistics.pstdev(rets) if len(rets) > 1 else 0.0
-            sharpe = (mu / sd) * (252 ** 0.5) if sd > 0 else 0.0
+    # 日收益风险指标：Sharpe、Sortino、年化波动率、CAGR、Calmar。
+    import statistics
+    rets = [(eqs[i] - eqs[i - 1]) / eqs[i - 1]
+            for i in range(1, len(eqs)) if eqs[i - 1] > 0]
+    mu = statistics.mean(rets) if rets else 0.0
+    sd = statistics.pstdev(rets) if len(rets) > 1 else 0.0
+    sharpe = (mu / sd) * (252 ** 0.5) if sd > 0 else 0.0
+    annualized_vol = sd * (252 ** 0.5)
+    downside = [min(r, 0.0) ** 2 for r in rets]
+    downside_dev = (sum(downside) / len(downside)) ** 0.5 if downside else 0.0
+    sortino = (mu / downside_dev) * (252 ** 0.5) if downside_dev > 0 else 0.0
+    cagr = ((final / initial) ** (252 / len(rets)) - 1) if rets and initial > 0 and final > 0 else 0.0
+    calmar = cagr / max_dd if max_dd > 0 else 0.0
 
     # 胜率(卖单)
     sells = [t for t in trades if t.get("side") == "sell"]
@@ -308,12 +357,19 @@ def _compute_stats(equity_curve: list[dict], trades: list[dict],
         "total_return_pct": round(total_return * 100, 2),
         "max_drawdown_pct": round(max_dd * 100, 2),
         "sharpe": round(sharpe, 3),
+        "sortino": round(sortino, 3),
+        "cagr_pct": round(cagr * 100, 2),
+        "annualized_volatility_pct": round(annualized_vol * 100, 2),
+        "calmar": round(calmar, 3),
         "win_rate_pct": round(win_rate * 100, 1),
         "n_trades": len(trades),
         "n_buys": len([t for t in trades if t.get("side") == "buy"]),
         "n_sells": n_sells,
         "avg_win": round(avg_win, 2),
         "avg_loss": round(avg_loss, 2),
+        "expectancy_per_sell": round(sum(t.get("realized_pnl", 0) for t in sells) / n_sells, 2) if n_sells else 0.0,
+        "gross_profit": round(sum_win, 2),
+        "gross_loss": round(sum_loss, 2),
         "profit_factor": round(profit_factor, 2) if profit_factor != float("inf") else None,
         "n_open_positions": len(state.get("positions", {})),
         "realized_pnl": round(state.get("realized_pnl", 0.0), 2),

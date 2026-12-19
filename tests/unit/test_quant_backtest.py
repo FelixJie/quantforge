@@ -44,6 +44,34 @@ def _no_db(monkeypatch):
     monkeypatch.setattr(paper_mod, "save_portfolio", lambda *a, **k: None)
 
 
+@pytest.fixture
+def synthetic_backtest_data(monkeypatch):
+    """Deterministic OHLCV bars: CI must not depend on a developer's local kline cache."""
+    import datetime as dt
+
+    dates = [(dt.date(2025, 3, 15) + dt.timedelta(days=i)).isoformat() for i in range(140)]
+
+    def load_bars(code):
+        rows = []
+        prev_close = 10.0
+        for i, day in enumerate(dates):
+            op = prev_close * 1.001
+            high = op * 1.03
+            low = prev_close * (0.90 if i % 15 == 10 else 0.98)
+            close = op * 1.005
+            rows.append({"date": day, "open": op, "high": high, "low": low,
+                         "close": close, "volume": 1_000_000})
+            prev_close = close
+        return rows
+
+    monkeypatch.setattr(bt_mod, "_load_bars", load_bars)
+    monkeypatch.setattr(bt_mod, "_load_names", lambda codes: {c: c for c in codes})
+    monkeypatch.setattr(
+        bt_mod, "_momentum_score_map",
+        lambda bars, bench: {bar["date"]: 1.0 for bar in bars},
+    )
+
+
 # ────────────────────────────────────────────────────────────────────
 # _apply_buy / _apply_sell purity
 # ────────────────────────────────────────────────────────────────────
@@ -130,7 +158,7 @@ def test_strategy_definition_keys():
 # backtest smoke + structure
 # ────────────────────────────────────────────────────────────────────
 
-def test_backtest_stats_structure():
+def test_backtest_stats_structure(synthetic_backtest_data):
     """run_quant_backtest returns a result dict with all expected stats keys."""
     codes = ["600519", "000001"]
     res = bt_mod.run_quant_backtest(
@@ -155,7 +183,7 @@ def test_backtest_stats_structure():
     assert res["n_days"] > 0
 
 
-def test_backtest_t1_respected():
+def test_backtest_t1_respected(synthetic_backtest_data):
     """No trade should sell on the same date as its lot's buy (T+1)."""
     codes = ["600519", "000858", "000001"]
     res = bt_mod.run_quant_backtest(
@@ -177,7 +205,7 @@ def test_backtest_t1_respected():
                 f"T+1 violation: sell on {t['date']} for {t['code']} but earliest buy is {min(buy_dates)}"
 
 
-def test_backtest_cash_constraint():
+def test_backtest_cash_constraint(synthetic_backtest_data):
     """Backtest must not spend more than available cash (small capital stress test)."""
     codes = ["600519", "000858", "000001", "600036", "601318"]
     res = bt_mod.run_quant_backtest(
@@ -193,3 +221,41 @@ def test_backtest_cash_constraint():
     # if trades occurred, they should be well-formed
     for t in res["trades"]:
         assert "side" in t and "code" in t and "date" in t
+
+
+# Point-in-time signal selection and input safety
+def test_rank_candidates_has_no_same_day_fallback():
+    scores = {"600000": {"2025-01-02": 9.0}, "000001": {"2025-01-02": 8.0}}
+    assert bt_mod._rank_candidates(scores, None, 10) == []
+    assert bt_mod._rank_candidates(scores, "2025-01-01", 10) == []
+    assert bt_mod._rank_candidates(scores, "2025-01-02", 1) == [("600000", 9.0)]
+
+def test_rank_candidates_is_deterministic_and_filters_nan():
+    scores = {"600001": {"2025-01-02": 5.0}, "000001": {"2025-01-02": 5.0}, "600002": {"2025-01-02": float("nan")}}
+    assert bt_mod._rank_candidates(scores, "2025-01-02", 10) == [("000001", 5.0), ("600001", 5.0)]
+
+@pytest.mark.parametrize("kwargs", [{"start": "2025-08-01", "end": "2025-03-15"}, {"initial_capital": 0}, {"top_n": 0}, {"risk_pct": 0.1}, {"max_positions": 0}, {"max_total_pos_pct": 1.1}, {"slippage_bps": 201}])
+def test_backtest_rejects_invalid_config(kwargs):
+    args = dict(codes=["600000"], start="2025-03-15", end="2025-08-01")
+    args.update(kwargs)
+    result = bt_mod.run_quant_backtest(**args)
+    assert result["error"] == "invalid backtest parameters"
+
+
+
+def test_compute_stats_reports_risk_adjusted_metrics_and_expectancy():
+    curve = [{"date": "2025-01-01", "equity": 100_000}, {"date": "2025-01-02", "equity": 102_000}, {"date": "2025-01-03", "equity": 99_000}, {"date": "2025-01-04", "equity": 105_000}]
+    trades = [{"side": "sell", "realized_pnl": 2_000}, {"side": "sell", "realized_pnl": -500}, {"side": "buy", "realized_pnl": 0}]
+    stats = bt_mod._compute_stats(curve, trades, 100_000, {"positions": {}, "realized_pnl": 1_500})
+    for key in ("sortino", "cagr_pct", "annualized_volatility_pct", "calmar", "expectancy_per_sell", "gross_profit", "gross_loss"):
+        assert key in stats
+    assert stats["expectancy_per_sell"] == 750
+    assert stats["gross_profit"] == 2000
+    assert stats["gross_loss"] == 500
+
+def test_compute_stats_handles_flat_curve_without_division_errors():
+    stats = bt_mod._compute_stats([{"date": "2025-01-01", "equity": 1000}], [], 1000, {"positions": {}})
+    assert stats["cagr_pct"] == 0
+    assert stats["annualized_volatility_pct"] == 0
+    assert stats["sortino"] == 0
+

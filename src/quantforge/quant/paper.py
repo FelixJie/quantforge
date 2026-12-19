@@ -26,9 +26,11 @@
 
 from __future__ import annotations
 
+import copy
 import datetime as _dt
 import math
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from loguru import logger
 
@@ -51,7 +53,24 @@ _MAX_SNAPSHOTS = 730         # 最多 2 年
 
 DEFAULT_CAPITAL = 1_000_000.0
 DEFAULT_RISK_PCT = 0.01      # 单笔风险 = 权益 × 1%
-DEFAULT_MAX_POS_PCT = 0.10   # 单票上限(库默认;live 运行时传 1.0=不限)
+DEFAULT_MAX_POS_PCT = 0.10   # 单票上限
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def _now_cn() -> _dt.datetime:
+    """账本时间统一使用 A 股交易所时区。"""
+    return _dt.datetime.now(_SHANGHAI)
+
+
+def _today_cn() -> str:
+    return _now_cn().date().isoformat()
+
+
+def _finite_positive(value: Any) -> bool:
+    try:
+        return math.isfinite(float(value)) and float(value) > 0
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 # ──────────────────────────── 费用 ────────────────────────────
@@ -78,7 +97,7 @@ def load_portfolio() -> dict | None:
 
 def save_portfolio(state: dict) -> None:
     from quantforge.data.storage import db_cache
-    state["updated_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+    state["updated_at"] = _now_cn().isoformat(timespec="seconds")
     db_cache.set(_PORTFOLIO_KEY, state, _TTL, _CATEGORY)
 
 def load_trades() -> list[dict]:
@@ -119,7 +138,7 @@ def _migrate_position(pos: dict) -> None:
 
 def _available_volume(pos: dict, today_str: str | None = None) -> int:
     """T+1 可卖股数 = sum(date < today 的 lot volume)。无 lot 视为全部可卖。"""
-    today_str = today_str or _dt.date.today().isoformat()
+    today_str = today_str or _today_cn()
     lots = pos.get("lots") or []
     if not lots:
         return int(pos.get("volume", 0) or 0)
@@ -131,18 +150,22 @@ def _available_volume(pos: dict, today_str: str | None = None) -> int:
 def init_portfolio(capital: float = DEFAULT_CAPITAL, status: str = "running") -> dict:
     """初始化/重置组合:清空持仓与流水,现金=本金。"""
     state = {
-        "started_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        "started_at": _now_cn().isoformat(timespec="seconds"),
         "status": status,
         "initial_capital": float(capital),
         "cash": float(capital),
         "positions": {},
         "realized_pnl": 0.0,
-        "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        "updated_at": _now_cn().isoformat(timespec="seconds"),
     }
-    save_portfolio(state)
-    # 清空流水
+    # 组合与空流水必须同事务重置，避免重置中断后出现旧交易历史。
     from quantforge.data.storage import db_cache
-    db_cache.set(_TRADES_KEY, [], _TTL, _CATEGORY)
+    set_many = getattr(db_cache, "set_many", None)
+    if not callable(set_many) or not set_many([
+        (_PORTFOLIO_KEY, state, _TTL, _CATEGORY),
+        (_TRADES_KEY, [], _TTL, _CATEGORY),
+    ]):
+        raise RuntimeError("paper portfolio reset failed: atomic storage unavailable")
     return state
 
 
@@ -191,7 +214,15 @@ def compute_volume(
     约束:cost ≤ 现金×0.95(留 5% 缓冲);仓位市值 ≤ 权益×max_pos_pct;round 到手。
     无效(止损≥买价/算出<1手)返回 0。
     """
-    if buy_price <= 0 or stop_price <= 0 or stop_price >= buy_price:
+    values = (equity_val, buy_price, stop_price, cash, risk_pct, max_pos_pct)
+    try:
+        if not all(math.isfinite(float(v)) for v in values):
+            return 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if equity_val <= 0 or cash <= 0 or buy_price <= 0 or stop_price <= 0:
+        return 0
+    if stop_price >= buy_price or not 0 < risk_pct <= 0.05 or not 0 < max_pos_pct <= 1:
         return 0
     risk_budget = equity_val * risk_pct
     risk_per_share = buy_price - stop_price
@@ -226,22 +257,29 @@ def _apply_buy(
 
     ``date_str`` 指定 lot 日期(回测用);默认今日(live 用)。
     """
-    if price <= 0:
+    if not isinstance(code, str) or not code.strip() or not _finite_positive(price):
+        return None
+    if not isinstance(levels, dict):
+        return None
+    stop = levels.get("stop")
+    if not _finite_positive(stop) or float(stop) >= float(price):
         return None
     eq = equity(state, {code: price})
     if volume is None:
         volume = compute_volume(eq, price, levels.get("stop", price),
                                 state["cash"], risk_pct, max_pos_pct)
-    if volume < LOT:
+    if isinstance(volume, bool) or not isinstance(volume, int) or volume < LOT or volume % LOT:
         return None
 
     turnover = price * volume
+    if not math.isfinite(turnover):
+        return None
     cost = turnover + _commission(turnover)
-    if cost > state["cash"]:
+    if not math.isfinite(float(state.get("cash", 0))) or cost > state["cash"]:
         return None
 
     state["cash"] = round(state["cash"] - cost, 2)
-    today = date_str or _dt.date.today().isoformat()
+    today = date_str or _today_cn()
     new_lot = {"date": today, "volume": volume, "price": round(price, 3)}
     # 更新持仓(加权均价 + lot 追加)
     pos = state["positions"].get(code)
@@ -266,13 +304,31 @@ def _apply_buy(
             "lots": [new_lot],
         }
     return {
-        "ts": _dt.datetime.now().isoformat(timespec="seconds"),
+        "ts": _now_cn().isoformat(timespec="seconds"),
         "date": today,
         "code": code, "name": name or "",
         "side": "buy", "price": round(price, 3), "volume": volume,
         "reason": reason, "realized_pnl": 0.0,
         "cash_after": state["cash"],
     }
+
+
+def _persist_execution(state: dict, trade: dict) -> bool:
+    """原子写入组合与流水，避免中断后出现单边成交记录。"""
+    from quantforge.data.storage import db_cache
+    state["updated_at"] = _now_cn().isoformat(timespec="seconds")
+    trades = load_trades()
+    trades.append(trade)
+    if len(trades) > _MAX_TRADES:
+        trades = trades[-_MAX_TRADES:]
+    set_many = getattr(db_cache, "set_many", None)
+    if not callable(set_many):
+        logger.error("paper: storage backend lacks atomic set_many; refusing execution")
+        return False
+    return bool(set_many([
+        (_PORTFOLIO_KEY, state, _TTL, _CATEGORY),
+        (_TRADES_KEY, trades, _TTL, _CATEGORY),
+    ]))
 
 
 def execute_buy(
@@ -288,13 +344,18 @@ def execute_buy(
     max_pos_pct: float = DEFAULT_MAX_POS_PCT,
 ) -> dict | None:
     """市价买入(落库)。volume=None 则按风险等额 sizing。返回交易记录或 None。"""
+    before = copy.deepcopy(state)
     trade = _apply_buy(state, code, name, price, levels, sources, reason,
                       volume, risk_pct, max_pos_pct)
     if trade is None:
+        state.clear()
+        state.update(before)
         logger.debug(f"paper.buy {code}: skipped (sizing/cash/price)")
         return None
-    _append_trade(trade)
-    save_portfolio(state)
+    if not _persist_execution(state, trade):
+        state.clear()
+        state.update(before)
+        return None
     logger.info(f"paper.buy {code} {trade['volume']}@{price} reason={reason} cash={state['cash']:.0f}")
     return trade
 
@@ -312,37 +373,71 @@ def _apply_sell(
     ``date_str`` 指定当日(回测用,决定哪些 lot 解冻);默认今日。
     """
     pos = state.get("positions", {}).get(code)
-    if not pos or pos["volume"] <= 0 or price <= 0:
+    if not pos or not _finite_positive(pos.get("volume")) or not _finite_positive(price):
         return None
     _migrate_position(pos)
-    today = date_str or _dt.date.today().isoformat()
+    audit_issues = audit_portfolio(state)
+    if audit_issues:
+        logger.error(f"paper.sell {code}: ledger audit failed: {audit_issues}")
+        return None
+    today = date_str or _today_cn()
     avail = _available_volume(pos, today)
     if avail <= 0:
         return None  # T+1 全冻结
-    want = volume if volume else pos["volume"]
+    lot_total = sum(int(l.get("volume", 0) or 0) for l in pos["lots"])
+    if lot_total != int(pos["volume"]):
+        logger.error(f"paper.sell {code}: lot/position volume mismatch; refusing mutation")
+        return None
+    if volume is None:
+        want = avail
+    elif isinstance(volume, bool) or not isinstance(volume, int) or volume <= 0:
+        return None
+    else:
+        want = volume
     sell_vol = min(want, avail)
+    if sell_vol <= 0 or (sell_vol % LOT and sell_vol != avail):
+        return None
     t1_partial = sell_vol < want  # 因 T+1 截断为部分仓
-    # FIFO 从 date<today 的 lot 扣减
+    # FIFO 成本按真实 lot 计算；先完整验证可卖 lot，再开始修改状态。
+    eligible = [lot for lot in pos["lots"] if lot.get("date", "") < today]
+    if sum(int(lot.get("volume", 0) or 0) for lot in eligible) < sell_vol:
+        return None
+    if any(not _finite_positive(lot.get("price")) for lot in eligible):
+        logger.error(f"paper.sell {code}: invalid lot price; refusing mutation")
+        return None
     remaining = sell_vol
+    cost_basis = 0.0
     for lot in pos["lots"]:
         if remaining <= 0:
             break
         if lot.get("date", "") >= today:
-            continue  # 当日冻结
-        take = min(int(lot["volume"]), remaining)
-        lot["volume"] -= take
+            continue
+        lot_volume = int(lot["volume"])
+        take = min(lot_volume, remaining)
+        cost_basis += float(lot["price"]) * take
+        lot["volume"] = lot_volume - take
         remaining -= take
-    pos["lots"] = [l for l in pos["lots"] if int(l.get("volume", 0)) > 0]
+    if remaining:
+        return None
+    pos["lots"] = [lot for lot in pos["lots"] if int(lot.get("volume", 0)) > 0]
     turnover = price * sell_vol
     proceeds = turnover - _commission(turnover) - _stamp_duty(turnover)
-    realized = (price - pos["avg_price"]) * sell_vol
+    realized = turnover - cost_basis
     state["cash"] = round(state["cash"] + proceeds, 2)
     state["realized_pnl"] = round(state.get("realized_pnl", 0.0) + realized, 2)
     pos["volume"] -= sell_vol
     if pos["volume"] <= 0:
         del state["positions"][code]
+    else:
+        remaining_volume = sum(int(lot["volume"]) for lot in pos["lots"])
+        if remaining_volume != pos["volume"]:
+            logger.error(f"paper.sell {code}: post-sell lot reconciliation failed")
+            return None
+        remaining_cost = sum(float(lot["price"]) * int(lot["volume"]) for lot in pos["lots"])
+        pos["avg_price"] = round(remaining_cost / remaining_volume, 3)
+        pos["entry_date"] = min(lot["date"] for lot in pos["lots"])
     return {
-        "ts": _dt.datetime.now().isoformat(timespec="seconds"),
+        "ts": _now_cn().isoformat(timespec="seconds"),
         "date": today,
         "code": code, "name": pos.get("name", ""),
         "side": "sell", "price": round(price, 3), "volume": sell_vol,
@@ -363,16 +458,71 @@ def execute_sell(
 
     T+1:只卖 date<today 的 lot;FIFO 扣减。当日买入的 lot 冻结不可卖。
     """
+    before = copy.deepcopy(state)
     trade = _apply_sell(state, code, price, reason, volume)
     if trade is None:
+        state.clear()
+        state.update(before)
         logger.debug(f"paper.sell {code}: skipped (no pos / T+1 frozen / price)")
         return None
-    _append_trade(trade)
-    save_portfolio(state)
+    if not _persist_execution(state, trade):
+        state.clear()
+        state.update(before)
+        return None
     logger.info(f"paper.sell {code} {trade['volume']}@{price} reason={reason} "
                 f"pnl={trade['realized_pnl']:.0f}"
                 f"{' [T+1 partial]' if trade.get('t1_partial') else ''}")
     return trade
+
+
+def audit_portfolio(state: dict, *, tolerance: float = 0.01) -> list[str]:
+    """只读检查账本关键不变量；返回问题列表，不自动篡改持仓或流水。"""
+    issues: list[str] = []
+    try:
+        cash = float(state.get("cash"))
+        if not math.isfinite(cash) or cash < 0:
+            issues.append("invalid_cash")
+    except (TypeError, ValueError, OverflowError):
+        issues.append("invalid_cash")
+
+    positions = state.get("positions")
+    if not isinstance(positions, dict):
+        return issues + ["invalid_positions_container"]
+
+    for code, pos in positions.items():
+        if not isinstance(pos, dict):
+            issues.append(f"{code}:invalid_position")
+            continue
+        try:
+            volume = int(pos.get("volume", 0))
+            avg_price = float(pos.get("avg_price"))
+            lots = pos.get("lots")
+            if volume <= 0 or volume % LOT:
+                issues.append(f"{code}:invalid_position_volume")
+            if not math.isfinite(avg_price) or avg_price <= 0:
+                issues.append(f"{code}:invalid_average_price")
+            if not isinstance(lots, list) or not lots:
+                issues.append(f"{code}:missing_lots")
+                continue
+            lot_volume = 0
+            lot_cost = 0.0
+            for lot in lots:
+                lv = int(lot.get("volume", 0))
+                lp = float(lot.get("price"))
+                if lv <= 0 or lv % LOT or not _finite_positive(lp):
+                    issues.append(f"{code}:invalid_lot")
+                    continue
+                if not lot.get("date"):
+                    issues.append(f"{code}:missing_lot_date")
+                lot_volume += lv
+                lot_cost += lv * lp
+            if lot_volume != volume:
+                issues.append(f"{code}:lot_volume_mismatch")
+            if lot_volume and abs(lot_cost / lot_volume - avg_price) > tolerance:
+                issues.append(f"{code}:average_cost_mismatch")
+        except (TypeError, ValueError, OverflowError, AttributeError):
+            issues.append(f"{code}:malformed_position")
+    return issues
 
 
 # ──────────────────────────── 汇总 ────────────────────────────
@@ -380,7 +530,7 @@ def execute_sell(
 def summary(state: dict, prices: dict[str, float]) -> dict:
     """组合汇总(前端直接用)。"""
     positions = []
-    today = _dt.date.today().isoformat()
+    today = _today_cn()
     for code, pos in state.get("positions", {}).items():
         p = prices.get(code)
         upnl = (p - pos["avg_price"]) * pos["volume"] if p and pos["volume"] else 0.0
@@ -422,7 +572,7 @@ def summary(state: dict, prices: dict[str, float]) -> dict:
 
 def take_snapshot(state: dict, prices: dict[str, float]) -> dict:
     """构建当日组合快照(权益曲线一个点)。"""
-    today = _dt.date.today().isoformat()
+    today = _today_cn()
     eq = equity(state, prices)
     init = state.get("initial_capital") or DEFAULT_CAPITAL
     upnl = unrealized_pnl(state, prices)
@@ -439,7 +589,7 @@ def take_snapshot(state: dict, prices: dict[str, float]) -> dict:
         })
     return {
         "date": today,
-        "ts": _dt.datetime.now().isoformat(timespec="seconds"),
+        "ts": _now_cn().isoformat(timespec="seconds"),
         "equity": round(eq, 2),
         "cash": round(state.get("cash", 0.0), 2),
         "n_positions": len(positions),
@@ -452,7 +602,7 @@ def take_snapshot(state: dict, prices: dict[str, float]) -> dict:
 
 def maybe_daily_snapshot(state: dict, prices: dict[str, float]) -> dict | None:
     """每日一条快照(幂等:同日已存则跳过)。返回新快照或 None。"""
-    today = _dt.date.today().isoformat()
+    today = _today_cn()
     snaps = load_snapshots()
     if snaps and snaps[-1].get("date") == today:
         return None

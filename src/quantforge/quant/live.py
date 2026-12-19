@@ -17,65 +17,131 @@ from __future__ import annotations
 
 import asyncio
 import datetime as _dt
+import math
 import os
+from zoneinfo import ZoneInfo
 
 from loguru import logger
 
-from quantforge.quant import paper as _paper
 from quantforge.data.storage import db_cache
+from quantforge.quant import calendar as _calendar
+from quantforge.quant import paper as _paper
 
 
 # ──────────────────────────── 配置 ────────────────────────────
 
-def _cfg(key: str, default: str) -> str:
-    return os.environ.get(key, default)
-
-def _cfg_float(key: str, default: float) -> float:
-    try:
-        return float(os.environ.get(key, str(default)))
-    except (TypeError, ValueError):
+def _safe_int(key: str, default: int, minimum: int, maximum: int) -> int:
+    """读取有界整数配置；非法值回退到安全默认值。"""
+    raw = os.environ.get(key)
+    if raw is None:
         return default
-
-def _cfg_int(key: str, default: int) -> int:
     try:
-        return int(os.environ.get(key, str(default)))
+        value = int(raw)
     except (TypeError, ValueError):
+        logger.warning(f"quant.live: invalid {key}={raw!r}; using safe default {default}")
         return default
+    if not minimum <= value <= maximum:
+        logger.warning(
+            f"quant.live: {key}={value} outside [{minimum}, {maximum}]; "
+            f"using safe default {default}"
+        )
+        return default
+    return value
 
-POLL_SEC = _cfg_int("QF_QUANT_POLL_SEC", 60)
-DEFAULT_CAPITAL = _cfg_float("QF_QUANT_PAPER_CAPITAL", 1_000_000.0)
-RISK_PCT = _cfg_float("QF_QUANT_RISK_PCT", 0.01)
-# 持仓数上限:0=不限(默认,持续累积直至现金耗尽);单票市值上限 1.0=100%(不限)。
-MAX_POSITIONS = _cfg_int("QF_QUANT_MAX_POSITIONS", 0)
-MAX_POS_PCT = _cfg_float("QF_QUANT_MAX_POS_PCT", 1.0)
+
+def _safe_float(key: str, default: float, minimum: float, maximum: float) -> float:
+    """读取有限且有界的浮点配置；NaN/Inf/越界值均回退到安全默认值。"""
+    raw = os.environ.get(key)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        logger.warning(f"quant.live: invalid {key}={raw!r}; using safe default {default}")
+        return default
+    if not math.isfinite(value) or not minimum <= value <= maximum:
+        logger.warning(
+            f"quant.live: {key}={raw!r} outside [{minimum}, {maximum}]; "
+            f"using safe default {default}"
+        )
+        return default
+    return value
+
+
+POLL_SEC = _safe_int("QF_QUANT_POLL_SEC", 60, 5, 3600)
+DEFAULT_CAPITAL = _safe_float("QF_QUANT_PAPER_CAPITAL", 1_000_000.0, 1_000.0, 1e12)
+RISK_PCT = _safe_float("QF_QUANT_RISK_PCT", 0.01, 0.0001, 0.05)
+# 安全默认最多 10 只；显式配置范围 1-100，不再允许 0 表示无限持仓。
+MAX_POSITIONS = _safe_int("QF_QUANT_MAX_POSITIONS", 10, 1, 100)
+# 单票市值上限默认 10%；显式配置可在 1%-100% 之间调整。
+MAX_POS_PCT = _safe_float("QF_QUANT_MAX_POS_PCT", 0.10, 0.01, 1.0)
+# 组合级保护：总持仓市值不超过权益 60%，单日亏损 3%/历史峰值回撤 15% 触发开仓熔断。
+MAX_TOTAL_POS_PCT = _safe_float("QF_QUANT_MAX_TOTAL_POS_PCT", 0.60, 0.10, 1.0)
+MAX_DAILY_LOSS_PCT = _safe_float("QF_QUANT_MAX_DAILY_LOSS_PCT", 0.03, 0.005, 0.20)
+MAX_DRAWDOWN_PCT = _safe_float("QF_QUANT_MAX_DRAWDOWN_PCT", 0.15, 0.02, 0.50)
+MAX_QUOTE_AGE_SEC = _safe_int("QF_QUANT_MAX_QUOTE_AGE_SEC", 180, 30, 1800)
+QUOTE_FUTURE_TOLERANCE_SEC = 30
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def _kill_switch_enabled() -> bool:
+    """动态读取紧急禁开仓开关；无需重启即可生效。"""
+    return os.getenv("QF_QUANT_KILL_SWITCH", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
 # ──────────────────────────── 时段 ────────────────────────────
 
 def _now() -> _dt.datetime:
-    return _dt.datetime.now()
+    """统一使用 A 股交易所时区，避免 UTC/美西服务器本地时区影响交易时段。"""
+    return _dt.datetime.now(_SHANGHAI)
 
 def is_market_open(now: _dt.datetime | None = None) -> bool:
     """盘中:工作日 9:25-11:30 或 13:00-15:00。"""
     now = now or _now()
-    if now.weekday() >= 5:  # 周末
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=_SHANGHAI)
+    else:
+        now = now.astimezone(_SHANGHAI)
+    if not _calendar.is_a_share_trading_day(now.date()):
         return False
     t = now.time()
     return (_dt.time(9, 25) <= t <= _dt.time(11, 30)) or \
            (_dt.time(13, 0) <= t <= _dt.time(15, 0))
 
+def _fresh_quote_prices(quotes: dict, now: _dt.datetime | None = None) -> dict[str, float]:
+    """只接受时间戳新鲜、价格有限且为正数的行情快照。"""
+    now = now or _now()
+    now = now.replace(tzinfo=_SHANGHAI) if now.tzinfo is None else now.astimezone(_SHANGHAI)
+    prices: dict[str, float] = {}
+    for code, quote in (quotes or {}).items():
+        if not isinstance(quote, dict):
+            continue
+        try:
+            price = float(quote.get("price"))
+            updated = _dt.datetime.fromisoformat(str(quote.get("updated_at") or ""))
+            updated = (
+                updated.replace(tzinfo=_SHANGHAI)
+                if updated.tzinfo is None else updated.astimezone(_SHANGHAI)
+            )
+            age = (now - updated).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(price) or price <= 0:
+            continue
+        if age < -QUOTE_FUTURE_TOLERANCE_SEC or age > MAX_QUOTE_AGE_SEC:
+            continue
+        prices[str(code)] = price
+    return prices
+
+
 def _hold_prices(state: dict) -> dict[str, float]:
-    """读持仓的实时价(快照表)。"""
+    """读取持仓实时价；过期/无时间戳行情不参与估值。"""
     codes = set(state.get("positions", {}).keys())
     codes.discard(None)
     if not codes:
         return {}
     quotes = db_cache.quote_get_many(list(codes)) or {}
-    prices = {}
-    for code, q in quotes.items():
-        if q and isinstance(q, dict) and q.get("price"):
-            prices[code] = float(q["price"])
-    return prices
+    return _fresh_quote_prices(quotes)
 
 
 # ──────────────────────────── 候选加载 ────────────────────────────
@@ -151,10 +217,7 @@ def step_once(open_allowed: bool | None = None) -> dict:
         return {"status": "running", "actions": [], "reason": "no_codes"}
 
     quotes = db_cache.quote_get_many(list(watch_codes)) or {}
-    prices = {}
-    for code, q in quotes.items():
-        if q and isinstance(q, dict) and q.get("price"):
-            prices[code] = float(q["price"])
+    prices = _fresh_quote_prices(quotes)
 
     actions = []
 
@@ -170,11 +233,34 @@ def step_once(open_allowed: bool | None = None) -> dict:
                 actions.append({"side": "sell", **tr})
             state = _paper.load_portfolio() or state  # reload after mutate
 
-    # 2) 开仓信号(仅盘中)
+    # 2) 开仓信号(仅盘中)。任何风险熔断只禁止新开仓，不阻断已有仓位的止损/止盈。
     if open_allowed and candidates:
         state = _paper.load_portfolio() or state
         held_codes = set(state.get("positions", {}).keys())
         n_pos = len(held_codes)
+        missing_held_quotes = held_codes - prices.keys()
+        halt_reason = state.get("risk_halt")
+        ledger_issues = _paper.audit_portfolio(state)
+        if not halt_reason and ledger_issues:
+            halt_reason = "ledger_integrity:" + ",".join(ledger_issues)
+            state["risk_halt"] = halt_reason
+            _paper.save_portfolio(state)
+            logger.error(f"quant.live: ledger integrity halt activated: {ledger_issues}")
+        if not halt_reason and _kill_switch_enabled():
+            halt_reason = "operator_kill_switch"
+        if not halt_reason and missing_held_quotes:
+            halt_reason = "missing_or_stale_held_quotes"
+        if not halt_reason:
+            halt_reason = _risk_halt_reason(state, prices)
+            if halt_reason:
+                state["risk_halt"] = halt_reason
+                _paper.save_portfolio(state)
+                logger.error(f"quant.live: risk halt activated: {halt_reason}")
+        if halt_reason:
+            logger.warning(f"quant.live: opening blocked: {halt_reason}")
+            return {"status": "running", "actions": actions, "n_actions": len(actions),
+                    "prices": len(prices), "candidates": len(candidates),
+                    "risk_halt": halt_reason}
         for cand in sorted(candidates, key=lambda c: c.get("score", 0), reverse=True):
             if MAX_POSITIONS > 0 and n_pos >= MAX_POSITIONS:
                 break
@@ -187,6 +273,9 @@ def step_once(open_allowed: bool | None = None) -> dict:
             if not _check_buy(cand, price):
                 continue
             levels = cand.get("levels") or {}
+            if not _within_total_exposure_limit(state, prices, price, levels):
+                logger.info(f"quant.live: {code} skipped (portfolio exposure cap)")
+                continue
             tr = _paper.execute_buy(
                 state, code, cand.get("name", ""), price,
                 levels=levels, sources=cand.get("sources") or [],
@@ -200,6 +289,59 @@ def step_once(open_allowed: bool | None = None) -> dict:
 
     return {"status": "running", "actions": actions, "n_actions": len(actions),
             "prices": len(prices), "candidates": len(candidates)}
+
+
+def _within_total_exposure_limit(
+    state: dict, prices: dict[str, float], price: float, levels: dict
+) -> bool:
+    """判断拟买入后总持仓市值是否仍在权益上限内。"""
+    if not math.isfinite(price) or price <= 0:
+        return False
+    current_equity = _paper.equity(state, prices)
+    if not math.isfinite(current_equity) or current_equity <= 0:
+        return False
+    positions = state.get("positions", {})
+    if any(code not in prices for code in positions):
+        return False
+    current_exposure = sum(
+        positions[code].get("volume", 0) * prices[code] for code in positions
+    )
+    try:
+        stop_price = float(levels.get("stop") or 0)
+    except (TypeError, ValueError):
+        return False
+    estimated_volume = _paper.compute_volume(
+        current_equity, price, stop_price, state.get("cash", 0), RISK_PCT, MAX_POS_PCT,
+    )
+    if estimated_volume < _paper.LOT:
+        return False
+    return current_exposure + estimated_volume * price <= current_equity * MAX_TOTAL_POS_PCT
+
+
+def _risk_halt_reason(state: dict, prices: dict[str, float]) -> str | None:
+    """根据已实现快照评估单日亏损和历史峰值回撤；返回熔断原因。"""
+    positions = state.get("positions", {})
+    if any(code not in prices for code in positions):
+        return "missing_or_stale_held_quotes"
+    current_equity = _paper.equity(state, prices)
+    if not math.isfinite(current_equity) or current_equity <= 0:
+        return "invalid_portfolio_equity"
+
+    today = _now().date().isoformat()
+    snapshots = _paper.load_snapshots() or []
+    prior = [s for s in snapshots if s.get("date", "") < today and s.get("equity")]
+    initial = float(state.get("initial_capital") or DEFAULT_CAPITAL)
+    started_today = str(state.get("started_at") or "")[:10] == today
+    day_start = (float(max(prior, key=lambda s: s["date"])["equity"])
+                 if prior else (initial if started_today else None))
+    peak = max([initial] + [float(s.get("equity") or 0) for s in snapshots])
+    if day_start and day_start > 0 and current_equity <= day_start * (1 - MAX_DAILY_LOSS_PCT):
+        loss_pct = (day_start - current_equity) / day_start
+        return f"daily_loss_limit:{loss_pct:.2%}"
+    if peak > 0 and current_equity <= peak * (1 - MAX_DRAWDOWN_PCT):
+        drawdown = (peak - current_equity) / peak
+        return f"max_drawdown_limit:{drawdown:.2%}"
+    return None
 
 
 # ──────────────────────────── 主循环 ────────────────────────────
@@ -216,12 +358,18 @@ def ensure_portfolio() -> dict:
 def _snapshot_if_due() -> None:
     """工作日 15:00 后每日一条收盘快照(权益曲线 + 历史记录)。幂等。"""
     now = _now()
-    if now.weekday() >= 5 or now.hour < 15:
+    if not _calendar.is_a_share_trading_day(now.date()) or now.hour < 15:
         return
     state = _paper.load_portfolio()
     if not state or state.get("status") != "running":
         return
     prices = _hold_prices(state)
+    missing = set(state.get("positions", {})) - prices.keys()
+    if missing:
+        logger.warning(
+            f"quant.live: skip daily snapshot; missing/stale quotes for {len(missing)} holdings"
+        )
+        return
     _paper.maybe_daily_snapshot(state, prices)
 
 
@@ -238,7 +386,7 @@ async def run_forever() -> None:
             # 收盘后每日快照(权益曲线)
             if not open_now:
                 _snapshot_if_due()
-        except Exception:
+        except Exception:  # noqa: BLE001
             logger.exception("quant.live step error")
         sleep = POLL_SEC if open_now else 300
         await asyncio.sleep(sleep)

@@ -10,6 +10,7 @@ import datetime as _dt
 
 import pytest
 
+from quantforge.quant import live as L
 from quantforge.quant import paper as P
 
 
@@ -23,6 +24,15 @@ class _Store:
     def set(self, key, data, ttl_seconds=None, category=None):
         self.d[key] = data
         return True
+    def set_many(self, entries):
+        before = dict(self.d)
+        try:
+            for key, data, _ttl, _category in entries:
+                self.d[key] = data
+            return True
+        except Exception:
+            self.d = before
+            return False
 
 @pytest.fixture(autouse=True)
 def _patch_db(monkeypatch):
@@ -340,3 +350,311 @@ def test_snapshot_cap_prunes_old():
     assert len(out) == P._MAX_SNAPSHOTS
     assert out[-1]["date"] == _dt.date.today().isoformat()
 
+
+
+
+# ────────────────────────────────────────────────────────────────────
+# live risk configuration guardrails
+# ────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("raw,expected", [
+    ("1", 1),
+    ("100", 100),
+    ("0", 10),
+    ("101", 10),
+    ("not-an-int", 10),
+])
+def test_live_safe_int_bounds(monkeypatch, raw, expected):
+    monkeypatch.setenv("QF_TEST_INT", raw)
+    assert L._safe_int("QF_TEST_INT", 10, 1, 100) == expected
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("0.01", 0.01),
+    ("1.0", 1.0),
+    ("0", 0.10),
+    ("1.1", 0.10),
+    ("nan", 0.10),
+    ("inf", 0.10),
+    ("bad", 0.10),
+])
+def test_live_safe_float_bounds(monkeypatch, raw, expected):
+    monkeypatch.setenv("QF_TEST_FLOAT", raw)
+    assert L._safe_float("QF_TEST_FLOAT", 0.10, 0.01, 1.0) == expected
+
+
+def test_live_risk_defaults_are_bounded():
+    assert 1 <= L.MAX_POSITIONS <= 100
+    assert 0.0001 <= L.RISK_PCT <= 0.05
+    assert 0.01 <= L.MAX_POS_PCT <= 1.0
+
+
+
+# ────────────────────────────────────────────────────────────────────
+# live quote freshness and portfolio risk guardrails
+# ────────────────────────────────────────────────────────────────────
+
+def test_live_quote_accepts_fresh_positive_price():
+    now = _dt.datetime(2026, 12, 19, 10, 0, 0)
+    quotes = {"600519": {"price": 100.5, "updated_at": now.isoformat()}}
+    assert L._fresh_quote_prices(quotes, now) == {"600519": 100.5}
+
+
+@pytest.mark.parametrize("price,updated_at", [
+    (0, "2026-12-19T10:00:00"),
+    (-1, "2026-12-19T10:00:00"),
+    (float("nan"), "2026-12-19T10:00:00"),
+    (100, None),
+    (100, "not-a-timestamp"),
+    (100, "2026-12-19T09:50:00"),
+    (100, "2026-12-19T10:01:00"),
+])
+def test_live_quote_rejects_invalid_stale_or_future(price, updated_at):
+    now = _dt.datetime(2026, 12, 19, 10, 0, 0)
+    quotes = {"600519": {"price": price, "updated_at": updated_at}}
+    assert L._fresh_quote_prices(quotes, now) == {}
+
+
+def test_live_risk_halt_blocks_daily_loss(monkeypatch):
+    now = _dt.datetime(2026, 12, 19, 10, 0, 0)
+    monkeypatch.setattr(L, "_now", lambda: now)
+    monkeypatch.setattr(P, "load_snapshots", lambda: [
+        {"date": "2026-12-18", "equity": 1_000_000}
+    ])
+    state = {"initial_capital": 1_000_000, "cash": 960_000, "positions": {}}
+    assert L._risk_halt_reason(state, {}) == "daily_loss_limit:4.00%"
+
+
+def test_live_risk_halt_blocks_max_drawdown(monkeypatch):
+    now = _dt.datetime(2026, 12, 19, 10, 0, 0)
+    monkeypatch.setattr(L, "_now", lambda: now)
+    monkeypatch.setattr(P, "load_snapshots", lambda: [
+        {"date": "2026-12-17", "equity": 1_200_000},
+        {"date": "2026-12-18", "equity": 1_000_000},
+    ])
+    state = {"initial_capital": 1_000_000, "cash": 1_000_000, "positions": {}}
+    assert L._risk_halt_reason(state, {}) == "max_drawdown_limit:16.67%"
+
+
+def test_live_risk_halt_requires_fresh_held_quotes():
+    state = {"initial_capital": 1_000_000, "cash": 0,
+             "positions": {"600519": {"volume": 100}}}
+    assert L._risk_halt_reason(state, {}) == "missing_or_stale_held_quotes"
+
+
+
+def test_live_kill_switch_is_dynamic(monkeypatch):
+    monkeypatch.setenv("QF_QUANT_KILL_SWITCH", "1")
+    assert L._kill_switch_enabled() is True
+    monkeypatch.setenv("QF_QUANT_KILL_SWITCH", "0")
+    assert L._kill_switch_enabled() is False
+
+
+def test_live_daily_loss_without_history_is_not_assumed_for_old_portfolio(monkeypatch):
+    now = _dt.datetime(2026, 12, 19, 10, 0, 0)
+    monkeypatch.setattr(L, "_now", lambda: now)
+    monkeypatch.setattr(P, "load_snapshots", list)
+    state = {"initial_capital": 1_000_000, "cash": 900_000,
+             "started_at": "2026-01-01T09:00:00", "positions": {}}
+    assert L._risk_halt_reason(state, {}) is None
+
+
+
+def test_live_total_exposure_limit_blocks_over_allocation():
+    state = {
+        "initial_capital": 1_000_000,
+        "cash": 450_000,
+        "positions": {"000001": {"volume": 55_000}},
+    }
+    prices = {"000001": 10.0}
+    levels = {"buy": 10.0, "stop": 9.4, "target": 11.2}
+    assert L._within_total_exposure_limit(state, prices, 10.0, levels) is False
+
+
+def test_live_total_exposure_limit_blocks_missing_holding_quote():
+    state = {
+        "initial_capital": 1_000_000,
+        "cash": 450_000,
+        "positions": {"000001": {"volume": 55_000}},
+    }
+    assert L._within_total_exposure_limit(
+        state, {}, 10.0, {"stop": 9.4}
+    ) is False
+
+
+
+def test_live_daily_snapshot_skips_when_any_holding_quote_is_missing(monkeypatch):
+    state = {"status": "running", "positions": {"600519": {"volume": 100}}}
+    called = []
+    monkeypatch.setattr(L, "_now", lambda: _dt.datetime(2026, 12, 18, 16, 0))
+    monkeypatch.setattr(P, "load_portfolio", lambda: state)
+    monkeypatch.setattr(L, "_hold_prices", lambda _state: {})
+    monkeypatch.setattr(P, "maybe_daily_snapshot", lambda *_args: called.append(True))
+    L._snapshot_if_due()
+    assert called == []
+
+
+# ──────────────────────────── execution input validation ────────────────────────────
+
+@pytest.mark.parametrize("bad_volume", [-100, 0, 100.5, True])
+def test_execute_sell_rejects_invalid_volume_without_mutating_position(bad_volume):
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.4, "target": 11.2}, volume=300,
+    )
+    _unfreeze(state, "600519")
+    before = {
+        "volume": state["positions"]["600519"]["volume"],
+        "cash": state["cash"],
+        "lots": [dict(lot) for lot in state["positions"]["600519"]["lots"]],
+        "trades": len(P.load_trades()),
+    }
+
+    assert P.execute_sell(state, "600519", 11.0, volume=bad_volume) is None
+    assert state["positions"]["600519"]["volume"] == before["volume"]
+    assert state["cash"] == before["cash"]
+    assert state["positions"]["600519"]["lots"] == before["lots"]
+    assert len(P.load_trades()) == before["trades"]
+
+
+@pytest.mark.parametrize("bad_volume", [-100, 0, 100.5, True])
+def test_execute_buy_rejects_invalid_volume_without_mutating_portfolio(bad_volume):
+    state = P.init_portfolio(100_000)
+    before_cash = state["cash"]
+
+    trade = P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.4, "target": 11.2}, volume=bad_volume,
+    )
+
+    assert trade is None
+    assert state["cash"] == before_cash
+    assert state["positions"] == {}
+    assert P.load_trades() == []
+
+
+def test_paper_trade_date_uses_shanghai_timezone(monkeypatch):
+    shanghai_midnight = _dt.datetime(
+        2026, 12, 19, 0, 30, tzinfo=P._SHANGHAI
+    )
+    monkeypatch.setattr(P, "_now_cn", lambda: shanghai_midnight)
+    assert P._today_cn() == "2026-12-19"
+
+
+def test_t1_sellability_uses_shanghai_trade_date(monkeypatch):
+    state = P.init_portfolio(100_000)
+    shanghai_now = _dt.datetime(2026, 12, 19, 0, 30, tzinfo=P._SHANGHAI)
+    monkeypatch.setattr(P, "_now_cn", lambda: shanghai_now)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.4, "target": 11.2}, volume=100,
+    )
+    assert state["positions"]["600519"]["lots"][0]["date"] == "2026-12-19"
+    assert P.execute_sell(state, "600519", 11.0) is None
+
+    monkeypatch.setattr(
+        P, "_now_cn",
+        lambda: _dt.datetime(2026, 12, 20, 0, 30, tzinfo=P._SHANGHAI),
+    )
+    trade = P.execute_sell(state, "600519", 11.0)
+    assert trade is not None
+    assert trade["date"] == "2026-12-20"
+
+
+def test_sell_fails_closed_on_corrupt_lot_without_mutation():
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=100,
+    )
+    pos = state["positions"]["600519"]
+    pos["lots"][0]["price"] = float("nan")
+    pos["lots"][0]["date"] = "2000-01-01"
+    before_cash = state["cash"]
+    before_volume = pos["volume"]
+    before_lots = [dict(lot) for lot in pos["lots"]]
+
+    assert P.execute_sell(state, "600519", 11.0) is None
+    assert state["cash"] == before_cash
+    assert state["positions"]["600519"]["volume"] == before_volume
+    assert state["positions"]["600519"]["lots"] == before_lots
+
+
+def test_portfolio_audit_reports_lot_volume_and_average_cost_drift():
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=200,
+    )
+    pos = state["positions"]["600519"]
+    pos["lots"][0]["volume"] = 100
+    pos["lots"][0]["price"] = 9.0
+    pos["avg_price"] = 11.0
+
+    issues = P.audit_portfolio(state)
+
+    assert "600519:lot_volume_mismatch" in issues
+    assert "600519:average_cost_mismatch" in issues
+
+
+def test_live_opening_is_halted_when_portfolio_ledger_is_corrupt(monkeypatch):
+    state = {
+        "status": "running",
+        "cash": 100_000,
+        "positions": {"600519": {"volume": 100, "avg_price": 10.0, "lots": []}},
+    }
+    monkeypatch.setattr(L._paper, "load_portfolio", lambda: state)
+    monkeypatch.setattr(L, "_load_candidates", lambda: [{"code": "000001"}])
+    monkeypatch.setattr(L, "is_market_open", lambda: True)
+    monkeypatch.setattr(L.db_cache, "quote_get_many", lambda _codes: {})
+    monkeypatch.setattr(L._paper, "audit_portfolio", lambda _state: ["600519:missing_lots"])
+    saved = []
+    monkeypatch.setattr(L._paper, "save_portfolio", lambda _state: saved.append(True))
+
+    result = L.step_once(open_allowed=True)
+
+    assert result["risk_halt"] == "ledger_integrity:600519:missing_lots"
+    assert state["risk_halt"] == result["risk_halt"]
+    assert saved == [True]
+
+
+def test_execution_atomic_persistence_failure_rolls_back_memory(monkeypatch):
+    state = P.init_portfolio(100_000)
+    before = repr(state)
+    monkeypatch.setattr(P.db_cache, "set_many", lambda _entries: False)
+    trade = P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=100,
+    )
+    assert trade is None
+    assert repr(state) == before
+    assert P.load_trades() == []
+
+
+def test_sell_atomic_persistence_failure_rolls_back_position(monkeypatch):
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=100,
+    )
+    _unfreeze(state, "600519")
+    before = repr(state)
+    monkeypatch.setattr(P.db_cache, "set_many", lambda _entries: False)
+    assert P.execute_sell(state, "600519", 11.0) is None
+    assert repr(state) == before
+
+
+def test_fifo_partial_sell_uses_lot_cost_and_updates_remaining_average():
+    state = P.init_portfolio(100_000)
+    levels = {"buy": 10.0, "stop": 9.0, "target": 12.0}
+    P.execute_buy(state, "600519", "贵州茅台", 10.0, levels, volume=100)
+    P.execute_buy(state, "600519", "贵州茅台", 12.0, levels, volume=100)
+    pos = state["positions"]["600519"]
+    pos["lots"][0]["date"] = "2000-01-01"
+    pos["lots"][1]["date"] = "2000-01-02"
+    trade = P.execute_sell(state, "600519", 13.0, volume=100)
+    assert trade is not None
+    assert trade["realized_pnl"] == pytest.approx(300.0)
+    assert state["positions"]["600519"]["avg_price"] == pytest.approx(12.0)
+    assert P.audit_portfolio(state) == []

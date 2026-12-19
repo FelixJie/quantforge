@@ -38,7 +38,6 @@ def test_live_loop_accepts_regular_exchange_session():
     assert ql.is_market_open(session) is True
 
 
-import asyncio
 import pytest
 
 

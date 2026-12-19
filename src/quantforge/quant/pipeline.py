@@ -140,9 +140,12 @@ def _next_run_time(now: _dt.datetime) -> _dt.datetime:
         return target
     # 找下一个工作日
     d = now + _dt.timedelta(days=1)
-    while not _is_weekday(d):
+    # 日历数据缺失/越界时 fail closed；避免错误配置导致调度器无限循环。
+    for _ in range(370):
+        if _is_weekday(d):
+            return d.replace(hour=_start_hour(), minute=_start_minute(), second=0, microsecond=0)
         d += _dt.timedelta(days=1)
-    return d.replace(hour=_start_hour(), minute=_start_minute(), second=0, microsecond=0)
+    raise RuntimeError("XSHG calendar returned no trading session within 370 days")
 
 
 def _is_post_close(now: _dt.datetime) -> bool:
@@ -197,6 +200,14 @@ async def run_once(date_str: str | None = None, force: bool = False) -> dict:
         最终 status dict。
     """
     date_str = date_str or _dt.date.today().isoformat()
+    # 手动 force 可用于补录/回放；普通调度和 API 调用不得在休市日生成信号。
+    try:
+        run_date = _dt.date.fromisoformat(date_str)
+    except ValueError as exc:
+        raise ValueError(f"date_str must be YYYY-MM-DD: {date_str!r}") from exc
+    if not force and not is_a_share_trading_day(run_date):
+        logger.info(f"quant.pipeline: {date_str} is not an XSHG session; skip")
+        return {"date": date_str, "stage": "skipped", "reason": "non_trading_day"}
 
     # 幂等:已完成且非强制 -> 直接返回已有状态
     existing = _load_status(date_str)

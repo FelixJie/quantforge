@@ -378,3 +378,55 @@ def test_live_risk_defaults_are_bounded():
     assert 1 <= L.MAX_POSITIONS <= 100
     assert 0.0001 <= L.RISK_PCT <= 0.05
     assert 0.01 <= L.MAX_POS_PCT <= 1.0
+
+
+
+# ────────────────────────────────────────────────────────────────────
+# live quote freshness and portfolio risk guardrails
+# ────────────────────────────────────────────────────────────────────
+
+def test_live_quote_accepts_fresh_positive_price():
+    now = _dt.datetime(2026, 12, 19, 10, 0, 0)
+    quotes = {"600519": {"price": 100.5, "updated_at": now.isoformat()}}
+    assert L._fresh_quote_prices(quotes, now) == {"600519": 100.5}
+
+
+@pytest.mark.parametrize("price,updated_at", [
+    (0, "2026-12-19T10:00:00"),
+    (-1, "2026-12-19T10:00:00"),
+    (float("nan"), "2026-12-19T10:00:00"),
+    (100, None),
+    (100, "not-a-timestamp"),
+    (100, "2026-12-19T09:50:00"),
+    (100, "2026-12-19T10:01:00"),
+])
+def test_live_quote_rejects_invalid_stale_or_future(price, updated_at):
+    now = _dt.datetime(2026, 12, 19, 10, 0, 0)
+    quotes = {"600519": {"price": price, "updated_at": updated_at}}
+    assert L._fresh_quote_prices(quotes, now) == {}
+
+
+def test_live_risk_halt_blocks_daily_loss(monkeypatch):
+    now = _dt.datetime(2026, 12, 19, 10, 0, 0)
+    monkeypatch.setattr(L, "_now", lambda: now)
+    monkeypatch.setattr(P, "load_snapshots", lambda: [
+        {"date": "2026-12-18", "equity": 1_000_000}
+    ])
+    state = {"initial_capital": 1_000_000, "cash": 960_000, "positions": {}}
+    assert L._risk_halt_reason(state, {}) == "daily_loss_limit:4.00%"
+
+
+def test_live_risk_halt_blocks_max_drawdown(monkeypatch):
+    now = _dt.datetime(2026, 12, 19, 10, 0, 0)
+    monkeypatch.setattr(L, "_now", lambda: now)
+    monkeypatch.setattr(P, "load_snapshots", lambda: [
+        {"date": "2026-12-18", "equity": 1_200_000}
+    ])
+    state = {"initial_capital": 1_000_000, "cash": 1_000_000, "positions": {}}
+    assert L._risk_halt_reason(state, {}) == "max_drawdown_limit:16.67%"
+
+
+def test_live_risk_halt_requires_fresh_held_quotes():
+    state = {"initial_capital": 1_000_000, "cash": 0,
+             "positions": {"600519": {"volume": 100}}}
+    assert L._risk_halt_reason(state, {}) == "missing_or_stale_held_quotes"

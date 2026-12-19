@@ -201,3 +201,116 @@ def test_order_event_audit_detects_event_payload_tampering(monkeypatch, tmp_path
     report = db_cache.audit_quant_order_events()
     assert report["ok"] is False
     assert report["payload_mismatches"] == 1
+
+
+def test_backup_database_creates_verified_consistent_snapshot(monkeypatch, tmp_path):
+    _use_temp_db(monkeypatch, tmp_path)
+    db_cache.set("backup-key", {"value": 42}, 3600, "test")
+    event_payload = {"side": "buy", "code": "600519"}
+    digest = hashlib.sha256(
+        json.dumps(
+            event_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    db_cache.atomic_update_json(
+        ["counter"], _counter_update,
+        idempotency_key="backup-event", request_hash=digest,
+        ttl_seconds=3600, category="test", event_type="order",
+        event_payload=event_payload,
+    )
+
+    backup = tmp_path / "backup.db"
+    report = db_cache.backup_database(backup)
+
+    assert report["ok"] is True
+    assert report["counts"]["cache_entries"] >= 2
+    assert report["counts"]["quant_order_idempotency"] == 1
+    assert report["counts"]["quant_order_events"] == 1
+    assert db_cache.verify_database_backup(backup, expected_sha256=report["sha256"])["ok"]
+
+
+def test_verify_database_backup_rejects_wrong_checksum_and_corrupt_file(tmp_path):
+    corrupt = tmp_path / "corrupt.db"
+    corrupt.write_bytes(b"not a sqlite database")
+
+    report = db_cache.verify_database_backup(corrupt)
+    assert report["ok"] is False
+    assert report["error"] == "invalid_sqlite_backup"
+
+    mismatch = db_cache.verify_database_backup(
+        corrupt, expected_sha256="0" * 64,
+    )
+    assert mismatch["ok"] is False
+    assert mismatch["error"] == "sha256_mismatch"
+
+
+def test_restore_database_backup_requires_offline_confirmation(monkeypatch, tmp_path):
+    _use_temp_db(monkeypatch, tmp_path)
+    db_cache.set("restore-key", {"value": "from-backup"}, 3600, "test")
+    backup = tmp_path / "restore-source.db"
+    report = db_cache.backup_database(backup)
+
+    try:
+        db_cache.restore_database_backup(
+            backup, tmp_path / "restored.db",
+            expected_sha256=report["sha256"],
+        )
+    except RuntimeError as exc:
+        assert "offline_confirmed" in str(exc)
+    else:
+        raise AssertionError("restore must require explicit offline confirmation")
+
+
+def test_restore_database_backup_restores_only_verified_snapshot(monkeypatch, tmp_path):
+    _use_temp_db(monkeypatch, tmp_path)
+    db_cache.set("restore-key", {"value": "from-backup"}, 3600, "test")
+    backup = tmp_path / "restore-source.db"
+    report = db_cache.backup_database(backup)
+    restored = tmp_path / "restored.db"
+
+    result = db_cache.restore_database_backup(
+        backup, restored,
+        expected_sha256=report["sha256"],
+        offline_confirmed=True,
+    )
+
+    assert result["ok"] is True
+    conn = __import__("sqlite3").connect(restored)
+    try:
+        payload = conn.execute(
+            "SELECT payload FROM cache_entries WHERE key='restore-key'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert json.loads(payload) == {"value": "from-backup"}
+
+
+def test_backup_verification_detects_event_payload_tampering(monkeypatch, tmp_path):
+    _use_temp_db(monkeypatch, tmp_path)
+    request = {"side": "buy", "code": "600519"}
+    digest = hashlib.sha256(
+        json.dumps(
+            request, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    db_cache.atomic_update_json(
+        ["counter"], _counter_update,
+        idempotency_key="backup-payload-tamper", request_hash=digest,
+        ttl_seconds=3600, category="test", event_type="order",
+        event_payload=request,
+    )
+    backup = tmp_path / "tampered-event-backup.db"
+    db_cache.backup_database(backup)
+    conn = __import__("sqlite3").connect(backup)
+    try:
+        conn.execute(
+            "UPDATE quant_order_events SET event_payload=? WHERE idempotency_key=?",
+            ('{"side":"sell"}', "backup-payload-tamper"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    report = db_cache.verify_database_backup(backup)
+    assert report["ok"] is False
+    assert report["event_payload_mismatches"] == 1

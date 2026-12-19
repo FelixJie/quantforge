@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [master]
     paths:
+      - "src/quantforge/api/app.py"
       - "src/quantforge/api/routes/quant_pipeline.py"
       - "src/quantforge/quant/live.py"
       - "src/quantforge/quant/calendar.py"
@@ -20,7 +21,9 @@ on:
   push:
     branches: [master, "codex/**"]
     paths:
-      - "tests/unit/test_quant_calendar.py"
+      - "src/quantforge/api/app.py"
+      - "src/quantforge/data/storage/db_cache.py"
+      - "tests/unit/test_db_cache_atomic.py"
       - "src/quantforge/quant/pipeline.py"
       - "src/quantforge/quant/calendar.py"
       - "src/quantforge/quant/live.py"
@@ -49,7 +52,7 @@ jobs:
           python -m pip install pytest pytest-asyncio ruff loguru exchange-calendars
       - name: Lint changed Python files
         run: |
-          ruff check --select E4,E7,E9,F src/quantforge/quant/backtest.py tests/unit/test_quant_backtest.py src/quantforge/quant/live.py src/quantforge/quant/calendar.py src/quantforge/quant/pipeline.py src/quantforge/api/routes/quant_pipeline.py tests/unit/test_quant_paper.py tests/unit/test_db_cache_atomic.py tests/unit/test_quant_calendar.py
+          ruff check --select E4,E7,E9,F src/quantforge/api/app.py src/quantforge/quant/backtest.py tests/unit/test_quant_backtest.py src/quantforge/quant/live.py src/quantforge/quant/calendar.py src/quantforge/quant/pipeline.py src/quantforge/api/routes/quant_pipeline.py tests/unit/test_quant_paper.py tests/unit/test_db_cache_atomic.py tests/unit/test_quant_calendar.py
       - name: Run virtual portfolio and live risk tests
         run: |
           pytest -q tests/unit/test_quant_paper.py tests/unit/test_db_cache_atomic.py tests/unit/test_quant_calendar.py tests/unit/test_quant_backtest.py

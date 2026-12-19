@@ -161,6 +161,20 @@ async def lifespan(app: FastAPI):
 
     from quantforge.data.storage import db_cache
 
+    # Verify the durable order journal before any live/background strategy can run.
+    # A broken ledger is a startup blocker: never guess whether an interrupted fill
+    # happened and never resume trading against an inconsistent virtual portfolio.
+    from quantforge.quant import paper as _paper
+    from loguru import logger as _startup_logger
+
+    recovery_report = await asyncio.to_thread(_paper.recover_order_ledger)
+    app.state.quant_ledger_recovery = recovery_report
+    if not recovery_report.get("ok"):
+        _startup_logger.critical(
+            f"Quant ledger recovery failed; refusing application startup: {recovery_report}"
+        )
+        raise RuntimeError("QuantForge order ledger recovery failed; trading startup blocked")
+
     def _bg_on(name: str) -> bool:
         if os.getenv("QF_NO_BG") == "1":
             return False

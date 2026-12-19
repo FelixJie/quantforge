@@ -146,6 +146,36 @@ def update_portfolio_fields(**fields: Any) -> dict | None:
 
 
 
+def recover_order_ledger() -> dict:
+    """启动恢复检查：验证订单事件日志、幂等账本及当前组合账本的一致性。
+
+    SQLite 将持仓、交易流水、幂等结果和订单事件写在同一事务中；
+    因此崩溃恢复采取校验/告警，不根据不完整事件猜测或重放成交。
+    """
+    from quantforge.data.storage import db_cache
+
+    event_audit = db_cache.audit_quant_order_events()
+    state = load_portfolio()
+    portfolio_issues = audit_portfolio(state) if isinstance(state, dict) else []
+    report = {
+        "ok": bool(event_audit.get("ok")) and not portfolio_issues,
+        "event_ledger": event_audit,
+        "portfolio_issues": portfolio_issues,
+        "portfolio_present": isinstance(state, dict),
+        "recovery_mode": "verify_only",
+    }
+    if not report["ok"]:
+        logger.error(f"paper.recovery: ledger integrity check failed: {report}")
+    else:
+        logger.info(
+            "paper.recovery: event ledger verified "
+            f"({event_audit.get('event_count', 0)} events, "
+            f"{event_audit.get('legacy_unclassified', 0)} legacy entries)"
+        )
+    return report
+
+
+
 def load_trades() -> list[dict]:
     from quantforge.data.storage import db_cache
     return db_cache.get(_TRADES_KEY, _TTL) or []
@@ -420,6 +450,8 @@ def _execute_order_atomic(
             request_hash=fingerprint,
             ttl_seconds=_TTL,
             category=_CATEGORY,
+            event_type="order",
+            event_payload={"side": side, **request},
         )
     except Exception as exc:
         logger.exception(f"paper.{side}: atomic execution failed: {exc}")

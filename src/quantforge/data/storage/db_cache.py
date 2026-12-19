@@ -136,6 +136,21 @@ CREATE TABLE IF NOT EXISTS quant_order_idempotency (
 );
 CREATE INDEX IF NOT EXISTS idx_quant_order_created
     ON quant_order_idempotency(created_at);
+CREATE TABLE IF NOT EXISTS quant_order_events (
+    event_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    event_type      TEXT NOT NULL,
+    request_hash    TEXT NOT NULL,
+    event_payload   TEXT NOT NULL,
+    result_payload  TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    FOREIGN KEY(idempotency_key) REFERENCES quant_order_idempotency(idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_quant_order_events_created
+    ON quant_order_events(created_at);
+CREATE INDEX IF NOT EXISTS idx_quant_order_events_type
+    ON quant_order_events(event_type);
+
 
 
 CREATE TABLE IF NOT EXISTS stock_meta (
@@ -765,6 +780,19 @@ CREATE INDEX IF NOT EXISTS idx_mvi_date ON market_vol_intraday(trade_date);
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     with _write_lock:
         conn.executescript(_SCHEMA)
+        # Backfill pre-event-ledger idempotency rows as legacy/unclassified.
+        # The original committed result remains authoritative; no historical order
+        # details are inferred from opaque keys or payloads.
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO quant_order_events
+                (idempotency_key, event_type, request_hash, event_payload,
+                 result_payload, created_at)
+            SELECT idempotency_key, 'legacy_unclassified', request_hash, '{}',
+                   result_payload, created_at
+            FROM quant_order_idempotency
+            """
+        )
         # 幂等补列：老库的 blog_posts 没有 ai_title，CREATE IF NOT EXISTS 不会补，
         # 这里 ALTER 一次（已存在则忽略）。
         try:
@@ -1030,8 +1058,10 @@ def atomic_update_json(
     request_hash: str,
     ttl_seconds: int,
     category: str,
+    event_type: str = "transaction",
+    event_payload: dict[str, Any] | None = None,
 ) -> dict:
-    """Serialize a read-modify-write JSON transaction and deduplicate order retries.
+    """Serialize state, idempotency result and an append-only event in one transaction.
 
     SQLite BEGIN IMMEDIATE protects the complete read -> mutate -> write cycle
     across threads and processes sharing the same local SQLite database file. The caller's
@@ -1047,6 +1077,10 @@ def atomic_update_json(
         raise ValueError("request_hash must be a SHA-256 hex digest")
     if not keys or len(dict.fromkeys(keys)) != len(keys):
         raise ValueError("keys must be a non-empty unique list")
+    if not isinstance(event_type, str) or not event_type.strip() or len(event_type) > 64:
+        raise ValueError("event_type must be a non-empty string of at most 64 characters")
+    if event_payload is not None and not isinstance(event_payload, dict):
+        raise ValueError("event_payload must be a JSON object")
 
     with _write_lock:
         conn = _conn()
@@ -1109,12 +1143,22 @@ def atomic_update_json(
                 """,
                 rows,
             )
+            result_json = json.dumps(result, ensure_ascii=False, default=str)
             conn.execute(
                 "INSERT INTO quant_order_idempotency"
                 "(idempotency_key, request_hash, result_payload, created_at) "
                 "VALUES(?, ?, ?, ?)",
-                (idempotency_key, request_hash,
-                 json.dumps(result, ensure_ascii=False, default=str), fetched_at),
+                (idempotency_key, request_hash, result_json, fetched_at),
+            )
+            conn.execute(
+                "INSERT INTO quant_order_events"
+                "(idempotency_key, event_type, request_hash, event_payload, "
+                "result_payload, created_at) VALUES(?, ?, ?, ?, ?, ?)",
+                (
+                    idempotency_key, event_type, request_hash,
+                    json.dumps(event_payload or {}, ensure_ascii=False, default=str),
+                    result_json, fetched_at,
+                ),
             )
             conn.execute("COMMIT")
             return {"status": "applied", "result": result, "records": updates}
@@ -1122,6 +1166,73 @@ def atomic_update_json(
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
+
+
+
+def list_quant_order_events(
+    *,
+    limit: int = 100,
+    after_event_id: int = 0,
+    event_type: str | None = None,
+) -> list[dict]:
+    """Return append-only quant order events in ascending event-id order."""
+    safe_limit = max(1, min(int(limit), 1000))
+    after = max(0, int(after_event_id))
+    conn = _conn()
+    if event_type is None:
+        rows = conn.execute(
+            "SELECT * FROM quant_order_events WHERE event_id>? "
+            "ORDER BY event_id ASC LIMIT ?",
+            (after, safe_limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM quant_order_events WHERE event_id>? AND event_type=? "
+            "ORDER BY event_id ASC LIMIT ?",
+            (after, event_type, safe_limit),
+        ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        for field in ("event_payload", "result_payload"):
+            try:
+                item[field] = json.loads(item[field])
+            except (TypeError, ValueError):
+                item[field] = None
+        result.append(item)
+    return result
+
+
+def audit_quant_order_events() -> dict:
+    """Check that each idempotency record has exactly one matching event."""
+    conn = _conn()
+    counts = conn.execute(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM quant_order_idempotency) AS idempotency_count,
+            (SELECT COUNT(*) FROM quant_order_events) AS event_count,
+            (SELECT COUNT(*) FROM quant_order_idempotency i
+             LEFT JOIN quant_order_events e USING(idempotency_key)
+             WHERE e.idempotency_key IS NULL) AS missing_events,
+            (SELECT COUNT(*) FROM quant_order_events e
+             LEFT JOIN quant_order_idempotency i USING(idempotency_key)
+             WHERE i.idempotency_key IS NULL) AS orphan_events,
+            (SELECT COUNT(*) FROM quant_order_idempotency i
+             JOIN quant_order_events e USING(idempotency_key)
+             WHERE i.request_hash != e.request_hash
+                OR i.result_payload != e.result_payload) AS mismatches,
+            (SELECT COUNT(*) FROM quant_order_events
+             WHERE event_type='legacy_unclassified') AS legacy_unclassified
+        """
+    ).fetchone()
+    report = dict(counts)
+    report["ok"] = (
+        report["missing_events"] == 0
+        and report["orphan_events"] == 0
+        and report["mismatches"] == 0
+        and report["event_count"] == report["idempotency_count"]
+    )
+    return report
 
 
 def set_many(entries: list[tuple[str, Any, int, str]]) -> bool:

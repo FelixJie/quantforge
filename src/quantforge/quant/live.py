@@ -22,8 +22,8 @@ import os
 
 from loguru import logger
 
-from quantforge.quant import paper as _paper
 from quantforge.data.storage import db_cache
+from quantforge.quant import paper as _paper
 
 
 # ──────────────────────────── 配置 ────────────────────────────
@@ -369,7 +369,7 @@ async def run_forever() -> None:
             # 收盘后每日快照(权益曲线)
             if not open_now:
                 _snapshot_if_due()
-        except Exception:
+        except Exception:  # noqa: BLE001
             logger.exception("quant.live step error")
         sleep = POLL_SEC if open_now else 300
         await asyncio.sleep(sleep)

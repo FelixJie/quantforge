@@ -370,25 +370,42 @@ def _apply_sell(
     if sell_vol <= 0 or (sell_vol % LOT and sell_vol != avail):
         return None
     t1_partial = sell_vol < want  # 因 T+1 截断为部分仓
-    # FIFO 从 date<today 的 lot 扣减
+    # FIFO 从 date<today 的 lot 扣减，并按实际被卖出批次计算成本基础。
+    eligible = [lot for lot in pos["lots"] if lot.get("date", "") < today]
+    if sum(int(lot.get("volume", 0) or 0) for lot in eligible) < sell_vol:
+        return None
+    if any(not _finite_positive(lot.get("price")) for lot in eligible):
+        logger.error(f"paper.sell {code}: invalid lot price; refusing mutation")
+        return None
     remaining = sell_vol
+    cost_basis = 0.0
     for lot in pos["lots"]:
         if remaining <= 0:
             break
         if lot.get("date", "") >= today:
             continue  # 当日冻结
-        take = min(int(lot["volume"]), remaining)
-        lot["volume"] -= take
+        lot_volume = int(lot["volume"])
+        take = min(lot_volume, remaining)
+        cost_basis += float(lot["price"]) * take
+        lot["volume"] = lot_volume - take
         remaining -= take
-    pos["lots"] = [l for l in pos["lots"] if int(l.get("volume", 0)) > 0]
+    pos["lots"] = [lot for lot in pos["lots"] if int(lot.get("volume", 0)) > 0]
     turnover = price * sell_vol
     proceeds = turnover - _commission(turnover) - _stamp_duty(turnover)
-    realized = (price - pos["avg_price"]) * sell_vol
+    realized = turnover - cost_basis
     state["cash"] = round(state["cash"] + proceeds, 2)
     state["realized_pnl"] = round(state.get("realized_pnl", 0.0) + realized, 2)
     pos["volume"] -= sell_vol
     if pos["volume"] <= 0:
         del state["positions"][code]
+    else:
+        remaining_volume = sum(int(lot["volume"]) for lot in pos["lots"])
+        remaining_cost = sum(float(lot["price"]) * int(lot["volume"]) for lot in pos["lots"])
+        if remaining_volume != pos["volume"]:
+            logger.error(f"paper.sell {code}: post-sell lot reconciliation failed")
+            return None
+        pos["avg_price"] = round(remaining_cost / remaining_volume, 3)
+        pos["entry_date"] = min(lot["date"] for lot in pos["lots"])
     return {
         "ts": _now_cn().isoformat(timespec="seconds"),
         "date": today,

@@ -477,7 +477,7 @@ def test_live_total_exposure_limit_blocks_missing_holding_quote():
 def test_live_daily_snapshot_skips_when_any_holding_quote_is_missing(monkeypatch):
     state = {"status": "running", "positions": {"600519": {"volume": 100}}}
     called = []
-    monkeypatch.setattr(L, "_now", lambda: _dt.datetime(2026, 12, 19, 16, 0))
+    monkeypatch.setattr(L, "_now", lambda: _dt.datetime(2026, 12, 18, 16, 0))
     monkeypatch.setattr(P, "load_portfolio", lambda: state)
     monkeypatch.setattr(L, "_hold_prices", lambda _state: {})
     monkeypatch.setattr(P, "maybe_daily_snapshot", lambda *_args: called.append(True))

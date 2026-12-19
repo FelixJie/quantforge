@@ -256,18 +256,7 @@ def step_once(open_allowed: bool | None = None) -> dict:
             if not _check_buy(cand, price):
                 continue
             levels = cand.get("levels") or {}
-            current_equity = _paper.equity(state, prices)
-            current_exposure = sum(
-                state["positions"][held].get("volume", 0) * prices[held]
-                for held in held_codes
-            )
-            estimated_volume = _paper.compute_volume(
-                current_equity, price, float(levels.get("stop") or 0),
-                state.get("cash", 0), RISK_PCT, MAX_POS_PCT,
-            )
-            if estimated_volume < _paper.LOT:
-                continue
-            if current_exposure + estimated_volume * price > current_equity * MAX_TOTAL_POS_PCT:
+            if not _within_total_exposure_limit(state, prices, price, levels):
                 logger.info(f"quant.live: {code} skipped (portfolio exposure cap)")
                 continue
             tr = _paper.execute_buy(
@@ -283,6 +272,33 @@ def step_once(open_allowed: bool | None = None) -> dict:
 
     return {"status": "running", "actions": actions, "n_actions": len(actions),
             "prices": len(prices), "candidates": len(candidates)}
+
+
+def _within_total_exposure_limit(
+    state: dict, prices: dict[str, float], price: float, levels: dict
+) -> bool:
+    """判断拟买入后总持仓市值是否仍在权益上限内。"""
+    if not math.isfinite(price) or price <= 0:
+        return False
+    current_equity = _paper.equity(state, prices)
+    if not math.isfinite(current_equity) or current_equity <= 0:
+        return False
+    positions = state.get("positions", {})
+    if any(code not in prices for code in positions):
+        return False
+    current_exposure = sum(
+        positions[code].get("volume", 0) * prices[code] for code in positions
+    )
+    try:
+        stop_price = float(levels.get("stop") or 0)
+    except (TypeError, ValueError):
+        return False
+    estimated_volume = _paper.compute_volume(
+        current_equity, price, stop_price, state.get("cash", 0), RISK_PCT, MAX_POS_PCT,
+    )
+    if estimated_volume < _paper.LOT:
+        return False
+    return current_exposure + estimated_volume * price <= current_equity * MAX_TOTAL_POS_PCT
 
 
 def _risk_halt_reason(state: dict, prices: dict[str, float]) -> str | None:

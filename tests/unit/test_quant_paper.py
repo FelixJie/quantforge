@@ -10,8 +10,8 @@ import datetime as _dt
 
 import pytest
 
-from quantforge.quant import paper as P
 from quantforge.quant import live as L
+from quantforge.quant import paper as P
 
 
 # ──────────────────────────── fake db_cache ────────────────────────────
@@ -444,7 +444,7 @@ def test_live_kill_switch_is_dynamic(monkeypatch):
 def test_live_daily_loss_without_history_is_not_assumed_for_old_portfolio(monkeypatch):
     now = _dt.datetime(2026, 12, 19, 10, 0, 0)
     monkeypatch.setattr(L, "_now", lambda: now)
-    monkeypatch.setattr(P, "load_snapshots", lambda: [])
+    monkeypatch.setattr(P, "load_snapshots", list)
     state = {"initial_capital": 1_000_000, "cash": 900_000,
              "started_at": "2026-01-01T09:00:00", "positions": {}}
     assert L._risk_halt_reason(state, {}) is None

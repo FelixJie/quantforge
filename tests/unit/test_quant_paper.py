@@ -11,6 +11,7 @@ import datetime as _dt
 import pytest
 
 from quantforge.quant import paper as P
+from quantforge.quant import live as L
 
 
 # ──────────────────────────── fake db_cache ────────────────────────────
@@ -340,3 +341,40 @@ def test_snapshot_cap_prunes_old():
     assert len(out) == P._MAX_SNAPSHOTS
     assert out[-1]["date"] == _dt.date.today().isoformat()
 
+
+
+
+# ────────────────────────────────────────────────────────────────────
+# live risk configuration guardrails
+# ────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("raw,expected", [
+    ("1", 1),
+    ("100", 100),
+    ("0", 10),
+    ("101", 10),
+    ("not-an-int", 10),
+])
+def test_live_safe_int_bounds(monkeypatch, raw, expected):
+    monkeypatch.setenv("QF_TEST_INT", raw)
+    assert L._safe_int("QF_TEST_INT", 10, 1, 100) == expected
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("0.01", 0.01),
+    ("1.0", 1.0),
+    ("0", 0.10),
+    ("1.1", 0.10),
+    ("nan", 0.10),
+    ("inf", 0.10),
+    ("bad", 0.10),
+])
+def test_live_safe_float_bounds(monkeypatch, raw, expected):
+    monkeypatch.setenv("QF_TEST_FLOAT", raw)
+    assert L._safe_float("QF_TEST_FLOAT", 0.10, 0.01, 1.0) == expected
+
+
+def test_live_risk_defaults_are_bounded():
+    assert 1 <= L.MAX_POSITIONS <= 100
+    assert 0.0001 <= L.RISK_PCT <= 0.05
+    assert 0.01 <= L.MAX_POS_PCT <= 1.0

@@ -15,6 +15,7 @@ dependencies = [
     "click>=8.1",
     "rich>=13.0",
     "loguru>=0.7",
+    "exchange-calendars>=4.11,<5",
 ]
 
 [project.optional-dependencies]
@@ -25,7 +26,6 @@ ml = [
     "scipy>=1.11",
 ]
 api = [
-    "exchange-calendars>=4.11,<5",
     "fastapi>=0.109",
     "uvicorn>=0.27",
     "anthropic>=0.25",

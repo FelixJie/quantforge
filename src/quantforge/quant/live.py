@@ -298,7 +298,7 @@ def _risk_halt_reason(state: dict, prices: dict[str, float]) -> str | None:
     snapshots = _paper.load_snapshots() or []
     prior = [s for s in snapshots if s.get("date", "") < today and s.get("equity")]
     initial = float(state.get("initial_capital") or DEFAULT_CAPITAL)
-    started_today = str(state.get("started_at") or "").[:10] == today
+    started_today = str(state.get("started_at") or "")[:10] == today
     day_start = (float(max(prior, key=lambda s: s["date"])["equity"])
                  if prior else (initial if started_today else None))
     peak = max([initial] + [float(s.get("equity") or 0) for s in snapshots])

@@ -317,7 +317,7 @@ async def run_forever() -> None:
                 f"(daily {_start_hour():02d}:{_start_minute():02d} on weekdays)")
     while True:
         try:
-            now = _dt.datetime.now()
+            now = _now_cn()
             target = _next_run_time(now)
             sleep_s = (target - now).total_seconds()
             if sleep_s > 0:

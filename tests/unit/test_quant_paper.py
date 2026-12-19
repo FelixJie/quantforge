@@ -448,3 +448,26 @@ def test_live_daily_loss_without_history_is_not_assumed_for_old_portfolio(monkey
     state = {"initial_capital": 1_000_000, "cash": 900_000,
              "started_at": "2026-01-01T09:00:00", "positions": {}}
     assert L._risk_halt_reason(state, {}) is None
+
+
+
+def test_live_total_exposure_limit_blocks_over_allocation():
+    state = {
+        "initial_capital": 1_000_000,
+        "cash": 450_000,
+        "positions": {"000001": {"volume": 55_000}},
+    }
+    prices = {"000001": 10.0}
+    levels = {"buy": 10.0, "stop": 9.4, "target": 11.2}
+    assert L._within_total_exposure_limit(state, prices, 10.0, levels) is False
+
+
+def test_live_total_exposure_limit_blocks_missing_holding_quote():
+    state = {
+        "initial_capital": 1_000_000,
+        "cash": 450_000,
+        "positions": {"000001": {"volume": 55_000}},
+    }
+    assert L._within_total_exposure_limit(
+        state, {}, 10.0, {"stop": 9.4}
+    ) is False

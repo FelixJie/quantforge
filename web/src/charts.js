@@ -19,16 +19,16 @@ use([
   DataZoomComponent, TitleComponent, MarkLineComponent, MarkPointComponent, MarkAreaComponent,
 ])
 
-// 全站默认图表主题「qf-light」（main.js 里 app.provide('ecTheme') 注入，
-// 所有 <v-chart> 自动套用，无需每页传 :theme）：
-// ① 全局字体 = DIN 行情数字 + 中文回落（各视图 axisLabel 不写 fontFamily 时自动继承）
-// ② 多系列默认调色板（视图显式指定 series 颜色则仍以视图为准）
-// 只放「各页通常不显式设置」的键，深度合并不会覆盖各视图自己的样式。
-registerTheme('qf-light', {
-  color: ['#2563eb', '#0891b2', '#7c3aed', '#d97706', '#db2777', '#0d9488', '#65a30d', '#9333ea'],
-  textStyle: {
-    fontFamily: "'DIN Alternate', 'Bahnschrift', 'Roboto Condensed', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif",
-  },
+// Shared Stock Trade AI chart theme. Explicit series colors remain intact.
+registerTheme('qf-terminal', {
+  color: ['#6cbaff', '#67d7ee', '#b399ff', '#f4be79', '#ff84bd', '#28d6a5'],
+  backgroundColor: 'transparent',
+  textStyle: { color: '#b6c5dc', fontFamily: "'DIN Alternate', 'Bahnschrift', 'PingFang SC', 'Microsoft YaHei', sans-serif" },
+  title: { textStyle: { color: '#eaf0fc' }, subtextStyle: { color: '#95a6c0' } },
+  legend: { textStyle: { color: '#b6c5dc' } },
+  categoryAxis: { axisLine: { lineStyle: { color: '#34465f' } }, axisLabel: { color: '#95a6c0' }, splitLine: { lineStyle: { color: '#233249' } } },
+  valueAxis: { axisLabel: { color: '#95a6c0' }, splitLine: { lineStyle: { color: '#233249' } } },
+  tooltip: { backgroundColor: '#101a2a', borderColor: '#34465f', textStyle: { color: '#eaf0fc' } },
 })
 
 export default VChart

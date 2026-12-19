@@ -395,16 +395,16 @@ function alignSeries(sDates, sVals, axis) {
 
 .btn-ghost {
   display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
-  padding: 8px 14px; border: 1px solid var(--border, #e2e8f0);
-  background: var(--bg-card, #fff); color: var(--text-2, #64748b);
+  padding: 8px 14px; border: 1px solid var(--border, var(--border-light));
+  background: var(--bg-card, #fff); color: var(--text-2, var(--text-3));
   border-radius: 8px; font-size: 13px; cursor: pointer; transition: all .15s;
 }
 .btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
 .wl-toggle svg { color: #f59e0b; }
 
 .wl-panel {
-  margin-top: 12px; padding: 12px; background: var(--bg-hover, #f8fafc);
-  border: 1px solid var(--border, #e2e8f0); border-radius: 10px;
+  margin-top: 12px; padding: 12px; background: var(--bg-hover, var(--bg-elevated));
+  border: 1px solid var(--border, var(--border-light)); border-radius: 10px;
 }
 .wl-panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .wl-panel-title { font-size: 13px; font-weight: 600; color: var(--text-1); }
@@ -413,7 +413,7 @@ function alignSeries(sDates, sVals, axis) {
 .wl-pick {
   position: relative; display: flex; flex-direction: column; gap: 2px; text-align: left;
   padding: 8px 10px; background: var(--bg-card, #fff);
-  border: 1px solid var(--border, #e2e8f0); border-radius: 8px; cursor: pointer; transition: all .15s;
+  border: 1px solid var(--border, var(--border-light)); border-radius: 8px; cursor: pointer; transition: all .15s;
 }
 .wl-pick:hover:not(:disabled) { border-color: var(--accent); }
 .wl-pick.on { border-color: var(--accent); background: var(--accent-dim); }
@@ -424,14 +424,14 @@ function alignSeries(sDates, sVals, axis) {
 
 .suggest-pop {
   position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; right: 0;
-  background: var(--bg-card, #fff); border: 1px solid var(--border, #e2e8f0);
+  background: var(--bg-card, #fff); border: 1px solid var(--border, var(--border-light));
   border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.12); overflow: hidden;
 }
 .suggest-item {
   display: flex; justify-content: space-between; align-items: center;
   padding: 8px 12px; cursor: pointer; font-size: 13px;
 }
-.suggest-item:hover { background: var(--bg-hover, #f1f5f9); }
+.suggest-item:hover { background: var(--bg-hover, var(--bg-hover)); }
 .sg-name { color: var(--text-1); font-weight: 500; }
 
 .chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
@@ -460,25 +460,25 @@ function alignSeries(sDates, sVals, axis) {
   border-bottom: 1px solid var(--border, #eef2f6);
 }
 .cmp-table thead th { position: sticky; top: 0; background: var(--bg-card, #fff); z-index: 2; }
-.metric-col { text-align: left !important; color: var(--text-2, #64748b); font-weight: 500; }
+.metric-col { text-align: left !important; color: var(--text-2, var(--text-3)); font-weight: 500; }
 .th-name { font-weight: 700; color: var(--text-1); }
 .th-code { font-size: 11px; font-weight: 400; }
 
 .grp-row td {
-  text-align: left; background: var(--bg-hover, #f8fafc);
-  font-weight: 600; font-size: 12px; color: var(--text-2, #64748b);
+  text-align: left; background: var(--bg-hover, var(--bg-elevated));
+  font-weight: 600; font-size: 12px; color: var(--text-2, var(--text-3));
   letter-spacing: .5px; padding: 6px 14px;
 }
 .data-cell { font-variant-numeric: tabular-nums; position: relative; }
 .is-best { font-weight: 700; }
 .best-dot { color: #f59e0b; font-size: 11px; margin-left: 3px; }
 
-.c-up   { color: var(--up, #dc2626); }
-.c-down { color: var(--down, #16a34a); }
-.c-warn { color: #d97706; }
+.c-up   { color: var(--up, var(--danger)); }
+.c-down { color: var(--down, var(--success)); }
+.c-warn { color: var(--warning); }
 
 .risk-cell { text-align: left !important; white-space: normal; max-width: 240px; }
-.risk-line { font-size: 12px; color: var(--text-2, #64748b); line-height: 1.5; }
+.risk-line { font-size: 12px; color: var(--text-2, var(--text-3)); line-height: 1.5; }
 
 .empty-hint { padding: 40px; text-align: center; color: var(--text-3, #94a3b8); }
 

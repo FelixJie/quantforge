@@ -554,7 +554,7 @@ onMounted(async () => {
 .panel-loading { font-size: 12px; color: var(--text-3); padding: 16px 0; text-align: center; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .panel-empty { font-size: 12px; color: var(--text-3); padding: 20px 0; text-align: center; }
 .chart-panel { padding: 14px; }
-.error-box { background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); color: #dc2626; border-radius: var(--radius-md); padding: 10px 14px; font-size: 13px; }
+.error-box { background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); color: var(--danger); border-radius: var(--radius-md); padding: 10px 14px; font-size: 13px; }
 
 /* ── Index row ── */
 .index-row { display: flex; gap: 12px; flex-wrap: wrap; }
@@ -604,8 +604,8 @@ onMounted(async () => {
 .ladder-body { display: flex; flex-direction: column; gap: 10px; }
 .ladder-row { display: flex; gap: 10px; align-items: flex-start; }
 .ladder-tag { flex-shrink: 0; min-width: 52px; text-align: center; font-size: 12px; font-weight: 700; padding: 4px 8px; border-radius: var(--radius-sm); }
-.ladder-tag.lb-hot  { background: #dc2626; color: #fff; }
-.ladder-tag.lb-warm { background: rgba(239,68,68,0.18); color: #dc2626; }
+.ladder-tag.lb-hot  { background: var(--danger); color: #fff; }
+.ladder-tag.lb-warm { background: rgba(239,68,68,0.18); color: var(--danger); }
 .ladder-tag.lb-base { background: var(--bg-hover); color: var(--text-2); }
 .ladder-n { font-size: 10px; font-weight: 500; margin-left: 3px; opacity: 0.85; }
 .ladder-stocks { display: flex; flex-wrap: wrap; gap: 5px; flex: 1; }
@@ -620,8 +620,8 @@ onMounted(async () => {
 .flow-meta { display: flex; align-items: center; gap: 14px; }
 .flow-chg { font-size: 12px; font-weight: 600; min-width: 56px; text-align: right; }
 .flow-amt { font-size: 13px; font-weight: 700; font-family: var(--font-mono); min-width: 66px; text-align: right; }
-.flow-chg.up, .flow-amt.up { color: #dc2626; }
-.flow-chg.down, .flow-amt.down { color: #16a34a; }
+.flow-chg.up, .flow-amt.up { color: var(--danger); }
+.flow-chg.down, .flow-amt.down { color: var(--success); }
 .muted { color: var(--text-3); }
 
 /* ── Breadth ── */
@@ -629,18 +629,18 @@ onMounted(async () => {
 .breadth-bar-wrap { display: flex; flex-direction: column; gap: 8px; }
 .breadth-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; gap: 2px; }
 .seg { min-width: 4px; }
-.seg-up   { background: #dc2626; }
+.seg-up   { background: var(--danger); }
 .seg-flat { background: var(--border); }
-.seg-down { background: #16a34a; }
+.seg-down { background: var(--success); }
 .breadth-leg { display: flex; gap: 12px; font-size: 11px; }
-.leg-up   { color: #dc2626; }
+.leg-up   { color: var(--danger); }
 .leg-flat { color: var(--text-3); }
-.leg-down { color: #16a34a; }
+.leg-down { color: var(--success); }
 .breadth-stats { display: flex; gap: 20px; }
 .bstat { text-align: center; }
 .bstat-val { font-size: 20px; font-weight: 700; color: var(--text-1); }
-.bstat-val.up   { color: #dc2626; }
-.bstat-val.down { color: #16a34a; }
+.bstat-val.up   { color: var(--danger); }
+.bstat-val.down { color: var(--success); }
 .bstat-lbl { font-size: 11px; color: var(--text-3); margin-top: 2px; }
 
 /* ── Movers ── */
@@ -656,8 +656,8 @@ onMounted(async () => {
 .mover-code { font-size: 10px; color: var(--text-3); margin-left: 4px; }
 .mover-price { font-size: 13px; color: var(--text-2); font-family: var(--font-mono); min-width: 54px; text-align: right; }
 .mover-pct { font-size: 13px; font-weight: 700; min-width: 58px; text-align: right; }
-.mover-pct.up   { color: #dc2626; }
-.mover-pct.down { color: #16a34a; }
+.mover-pct.up   { color: var(--danger); }
+.mover-pct.down { color: var(--success); }
 
 /* ── Sector mini tiles ── */
 /* ── 板块区头部(标题 + 行业/概念切换)── */
@@ -703,8 +703,8 @@ onMounted(async () => {
 .action-link:hover { border-color: var(--accent); color: var(--accent); }
 
 /* ── Shared ── */
-.up   { color: #dc2626; }
-.down { color: #16a34a; }
+.up   { color: var(--danger); }
+.down { color: var(--success); }
 .pos  { color: var(--success); }
 .neg  { color: var(--danger); }
 .fw-600 { font-weight: 600; }

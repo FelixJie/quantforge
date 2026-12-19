@@ -147,8 +147,8 @@ function pct(v) { return v == null ? '-' : (v > 0 ? '+' : '') + v + '%' }
 .bn-chip.leader { border-color: rgba(220,38,38,.4); }
 .bn-chip.elastic { border-color: rgba(217,119,6,.4); }
 .chip-tier { font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 4px; }
-.bn-chip.leader .chip-tier { background: rgba(220,38,38,.16); color: #dc2626; }
-.bn-chip.elastic .chip-tier { background: rgba(217,119,6,.16); color: #d97706; }
+.bn-chip.leader .chip-tier { background: rgba(220,38,38,.16); color: var(--danger); }
+.bn-chip.elastic .chip-tier { background: rgba(217,119,6,.16); color: var(--warning); }
 .bn-chip.other .chip-tier { background: var(--bg-hover); color: var(--text-3); }
 .chip-name { font-weight: 600; color: var(--text-1); }
 /* 点个股名称直接看详情，无需先加自选 */
@@ -162,9 +162,9 @@ function pct(v) { return v == null ? '-' : (v > 0 ? '+' : '') + v + '%' }
   color: var(--accent); font-size: 13px; cursor: pointer;
 }
 .chip-add:hover { background: var(--accent); color: #fff; }
-.chip-add.added { border-color: #16a34a; color: #16a34a; cursor: default; }
-.up { color: #dc2626; }
-.down { color: #16a34a; }
+.chip-add.added { border-color: var(--success); color: var(--success); cursor: default; }
+.up { color: var(--danger); }
+.down { color: var(--success); }
 .mono { font-family: var(--font-mono); }
 
 @media (max-width: 768px) {

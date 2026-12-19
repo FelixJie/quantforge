@@ -7,6 +7,8 @@
         </svg>
         <span>返回</span>
       </button>
+      <router-link v-if="/^[0-9]{6}$/.test(code)" class="sp-back" :to="{path:'/', query:{page:'hold', symbol:code}}">录入持仓跟踪</router-link>
+      <router-link class="sp-back" to="/stock-compare">个股对比</router-link>
     </div>
     <StockAnalysisDetail :key="code" :symbol="code" />
   </div>
@@ -30,7 +32,7 @@ function goBack() {
 
 <style scoped>
 .stock-page { padding: 0; }
-.sp-bar { padding: 10px 16px 0; }
+.sp-bar { padding: 10px 16px 0; display:flex; gap:8px; flex-wrap:wrap; }
 .sp-back {
   display: inline-flex; align-items: center; gap: 6px;
   background: var(--bg-surface); border: 1px solid var(--border);

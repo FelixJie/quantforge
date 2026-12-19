@@ -600,7 +600,7 @@ onMounted(async () => {
   flex-shrink: 0;
 }
 .ps-badge.pending { background: rgba(234,179,8,.15); color: #ca8a04; }
-.ps-badge.ok      { background: rgba(34,197,94,.15);  color: #16a34a; }
+.ps-badge.ok      { background: rgba(34,197,94,.15);  color: var(--success); }
 .ps-badge.info    { background: var(--bg-hover); color: var(--text-muted); }
 .ps-badge.warn    { background: rgba(234,179,8,.15); color: #ca8a04; }
 
@@ -681,7 +681,7 @@ onMounted(async () => {
 }
 .ps-conf-badge.conf-高 { background: rgba(225,29,42,.15); color: #e11d2a; }
 .ps-conf-badge.conf-中 { background: rgba(234,179,8,.15); color: #ca8a04; }
-.ps-conf-badge.conf-低 { background: rgba(100,116,139,.15); color: #64748b; }
+.ps-conf-badge.conf-低 { background: rgba(100,116,139,.15); color: var(--text-3); }
 
 .ps-catalyst-badge {
   padding: 2px 8px; border-radius: 4px; font-size: 11px;
@@ -769,7 +769,7 @@ onMounted(async () => {
 .src-news            { background: rgba(99,102,241,.12); color: #6366f1; }
 .src-industry_report { background: rgba(14,165,233,.12); color: #0ea5e9; }
 .src-stock_report    { background: rgba(234,179,8,.12);  color: #ca8a04; }
-.src-blog            { background: rgba(34,197,94,.12);  color: #16a34a; }
+.src-blog            { background: rgba(34,197,94,.12);  color: var(--success); }
 .src-fenchuan        { background: rgba(239,68,68,.12);  color: #ef4444; }
 
 .ps-sig-date { font-size: 10px; color: var(--text-muted); }
@@ -857,7 +857,7 @@ onMounted(async () => {
 .ps-track-point:first-child::before { display: none; }
 .ps-track-dot {
   width: 13px; height: 13px; border-radius: 50%; z-index: 1;
-  border: 2px solid var(--bg-card); background: #64748b;
+  border: 2px solid var(--bg-card); background: var(--text-3);
 }
 .ps-track-dot.conf-高 { background: #e11d2a; }
 .ps-track-dot.conf-中 { background: #ca8a04; }
@@ -892,7 +892,7 @@ onMounted(async () => {
 .et-涨价函   { background: rgba(225,29,42,.14);  color: #e11d2a; }
 .et-价格上涨 { background: rgba(234,88,12,.14);  color: #ea580c; }
 .et-供需驱动 { background: rgba(14,165,233,.14); color: #0ea5e9; }
-.et-提价预期 { background: rgba(100,116,139,.14); color: #64748b; }
+.et-提价预期 { background: rgba(100,116,139,.14); color: var(--text-3); }
 
 /* 原始线索上的事件类型小标 */
 .ps-sig-et { font-size: 10px; padding: 1px 6px; border-radius: 3px; font-weight: 600; margin-right: auto; }
@@ -925,7 +925,7 @@ onMounted(async () => {
 .ps-yl-dot {
   position: absolute; left: -6px; top: 11px;
   width: 9px; height: 9px; border-radius: 50%;
-  border: 2px solid var(--bg-card); background: #64748b;
+  border: 2px solid var(--bg-card); background: var(--text-3);
 }
 .ps-yl-dot.et-涨价函   { background: #e11d2a; }
 .ps-yl-dot.et-价格上涨 { background: #ea580c; }

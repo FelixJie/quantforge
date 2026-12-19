@@ -835,7 +835,7 @@ onUnmounted(() => { stopPolling(); stopPaperPolling(); if (rpPollTimer) clearInt
 .src-trend { background: #dcfce7; color: #166534; }
 .src-capital { background: #fce7f3; color: #9f1239; }
 .src-market_sig { background: #e0e7ff; color: #3730a3; }
-.src-fundamental { background: #f1f5f9; color: #475569; }
+.src-fundamental { background: var(--bg-hover); color: var(--text-2); }
 .qp-levels { white-space: nowrap; }
 .qp-lv { font-size: 11px; margin-right: 3px; }
 .qp-lv.buy { color: var(--accent, #3b82f6); }
@@ -1002,8 +1002,8 @@ td.frozen { color: var(--text-3); }
 .qp-muted { color: var(--text-3); }
 .qp-round-expand { padding: 10px 10px 12px; border-bottom: 1px solid var(--border); background: var(--bg-hover); }
 .qp-round-meta { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; margin-bottom: 8px; color: var(--text-2); }
-.qp-round-meta b.buy { color: #dc2626; }
-.qp-round-meta b.sell { color: #16a34a; }
+.qp-round-meta b.buy { color: var(--danger); }
+.qp-round-meta b.sell { color: var(--success); }
 .qp-round-chart { height: 380px; }
 
 
@@ -1015,10 +1015,10 @@ td.frozen { color: var(--text-3); }
 .qp-rp-days { display: flex; gap: 6px; flex-wrap: wrap; }
 .qp-rp-dayon { border-color: #3b82f6; color: #3b82f6; }
 .qp-rp-outcome { padding: 1px 8px; border-radius: 10px; font-size: 11px; white-space: nowrap; }
-.qp-rp-outcome.hit_target { background: rgba(34, 197, 94, 0.15); color: #16a34a; }
-.qp-rp-outcome.hit_stop { background: rgba(239, 68, 68, 0.15); color: #dc2626; }
+.qp-rp-outcome.hit_target { background: rgba(34, 197, 94, 0.15); color: var(--success); }
+.qp-rp-outcome.hit_stop { background: rgba(239, 68, 68, 0.15); color: var(--danger); }
 .qp-rp-outcome.open { background: rgba(148, 163, 184, 0.15); color: #94a3b8; }
-.qp-rp-outcome.no_forward { background: rgba(148, 163, 184, 0.1); color: #64748b; }
+.qp-rp-outcome.no_forward { background: rgba(148, 163, 184, 0.1); color: var(--text-3); }
 .qp-rp-pickswrap { max-height: 480px; overflow-y: auto; }
 .qp-rp-src { color: var(--text-3); font-size: 11.5px; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

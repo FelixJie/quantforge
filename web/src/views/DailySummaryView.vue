@@ -225,26 +225,26 @@ onUnmounted(() => { if (_timer) clearTimeout(_timer) })
 .ds-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .ds-sep { font-size: 12px; color: var(--text-3, #999); }
 .ds-note { font-size: 12px; color: var(--text-3, #999); margin: 0 0 14px; }
-.btn { padding: 6px 14px; border-radius: 6px; border: 1px solid var(--border, #ddd); background: var(--accent, #2563eb); color: #fff; cursor: pointer; font-size: 13px; }
+.btn { padding: 6px 14px; border-radius: 6px; border: 1px solid var(--border, #ddd); background: var(--accent, var(--accent)); color: #fff; cursor: pointer; font-size: 13px; }
 .btn:disabled { opacity: .6; cursor: default; }
 .chat-select { padding: 5px 8px; border: 1px solid var(--border, #ddd); border-radius: 6px; font-size: 13px; background: var(--bg-card, #fff); color: inherit; }
 .state { text-align: center; padding: 40px; color: var(--text-3, #999); }
-.spinner { width: 24px; height: 24px; border: 2px solid var(--border, #ddd); border-top-color: var(--accent, #2563eb); border-radius: 50%; margin: 0 auto 10px; animation: ds-spin 1s linear infinite; }
-.spinner-sm { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--border, #ddd); border-top-color: var(--accent, #2563eb); border-radius: 50%; animation: ds-spin 1s linear infinite; flex: none; }
+.spinner { width: 24px; height: 24px; border: 2px solid var(--border, #ddd); border-top-color: var(--accent, var(--accent)); border-radius: 50%; margin: 0 auto 10px; animation: ds-spin 1s linear infinite; }
+.spinner-sm { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--border, #ddd); border-top-color: var(--accent, var(--accent)); border-radius: 50%; animation: ds-spin 1s linear infinite; flex: none; }
 @keyframes ds-spin { to { transform: rotate(360deg); } }
 .ds-progress { margin: 0 0 14px; }
 .ds-progress-info { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2, #666); margin-bottom: 6px; }
 .ds-progress-stage { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ds-progress-meta { display: flex; gap: 8px; color: var(--text-3, #999); flex: none; }
 .ds-progress-bar { height: 6px; border-radius: 3px; background: var(--border, #eee); overflow: hidden; }
-.ds-progress-fill { height: 100%; border-radius: 3px; background: var(--accent, #2563eb); transition: width .6s ease; }
-.ds-progress-fill.indet { width: 100%; animation: ds-indet 1.4s ease-in-out infinite; background: linear-gradient(90deg, transparent, var(--accent, #2563eb), transparent); }
+.ds-progress-fill { height: 100%; border-radius: 3px; background: var(--accent, var(--accent)); transition: width .6s ease; }
+.ds-progress-fill.indet { width: 100%; animation: ds-indet 1.4s ease-in-out infinite; background: linear-gradient(90deg, transparent, var(--accent, var(--accent)), transparent); }
 @keyframes ds-indet { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
-.ds-error { color: #dc2626; background: rgba(220, 38, 38, .08); border: 1px solid rgba(220, 38, 38, .35); border-radius: 8px; padding: 10px 12px; font-size: 13px; line-height: 1.6; margin: 0 0 14px; white-space: pre-wrap; word-break: break-all; }
+.ds-error { color: var(--danger); background: rgba(220, 38, 38, .08); border: 1px solid rgba(220, 38, 38, .35); border-radius: 8px; padding: 10px 12px; font-size: 13px; line-height: 1.6; margin: 0 0 14px; white-space: pre-wrap; word-break: break-all; }
 .empty-icon { font-size: 36px; }
 .hint { font-size: 12px; }
 .ds-body { background: var(--bg-card, #fff); border: 1px solid var(--border, #eee); border-radius: 10px; padding: 18px 20px; line-height: 1.75; }
-.md :deep(h2) { font-size: 16px; margin: 20px 0 10px; padding: 6px 10px; border-left: 4px solid var(--accent, #2563eb); background: rgba(37, 99, 235, .07); border-radius: 4px; }
+.md :deep(h2) { font-size: 16px; margin: 20px 0 10px; padding: 6px 10px; border-left: 4px solid var(--accent, var(--accent)); background: rgba(37, 99, 235, .07); border-radius: 4px; }
 .md :deep(h3) { font-size: 14px; margin: 14px 0 6px; padding-left: 8px; border-left: 3px solid var(--border, #ccc); color: var(--text-2, #555); }
 .md :deep(ul) { padding-left: 22px; }
 .md :deep(p) { margin: 6px 0; }

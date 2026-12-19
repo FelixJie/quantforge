@@ -234,7 +234,7 @@ onMounted(() => { load() })
 .doc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
 .doc-title { font-size: 13px; font-weight: 700; color: var(--text-1); margin-bottom: 8px; }
 .doc-row { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; font-size: 12px; }
-.doc-w { min-width: 36px; color: var(--accent, #2563eb); font-weight: 600; font-variant-numeric: tabular-nums; }
+.doc-w { min-width: 36px; color: var(--accent, var(--accent)); font-weight: 600; font-variant-numeric: tabular-nums; }
 .doc-l { min-width: 64px; color: var(--text-1); font-weight: 500; }
 .doc-d { color: var(--text-3); }
 .doc-note { margin: 10px 0 0; font-size: 12px; color: var(--text-3); line-height: 1.7; }
@@ -256,7 +256,7 @@ onMounted(() => { load() })
 .board-name { font-size: 14px; font-weight: 700; color: var(--text-1); }
 .board-chg { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .board-meta { font-size: 11.5px; color: var(--text-3); }
-.res-badge { font-size: 10.5px; font-weight: 700; color: #fff; background: linear-gradient(135deg, #dc2626, #d97706); border-radius: 999px; padding: 2px 9px; margin-left: auto; letter-spacing: 1px; }
+.res-badge { font-size: 10.5px; font-weight: 700; color: #fff; background: linear-gradient(135deg, var(--danger), var(--warning)); border-radius: 999px; padding: 2px 9px; margin-left: auto; letter-spacing: 1px; }
 
 /* 双龙头卡 */
 .leaders-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -266,11 +266,11 @@ onMounted(() => { load() })
 .leader-card.vol { background: linear-gradient(180deg, rgba(220,38,38,0.06), rgba(220,38,38,0.02)); border-color: rgba(220,38,38,0.25); }
 .lc-head { display: flex; align-items: center; justify-content: space-between; }
 .lc-tag { font-size: 10.5px; font-weight: 600; color: var(--text-3); letter-spacing: 2px; }
-.leader-card.fund .lc-tag { color: #2563eb; }
-.leader-card.vol .lc-tag { color: #dc2626; }
+.leader-card.fund .lc-tag { color: var(--accent); }
+.leader-card.vol .lc-tag { color: var(--danger); }
 .lc-score { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; }
-.leader-card.fund .lc-score { color: #2563eb; }
-.leader-card.vol .lc-score { color: #dc2626; }
+.leader-card.fund .lc-score { color: var(--accent); }
+.leader-card.vol .lc-score { color: var(--danger); }
 .lc-body { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
 .lc-name { font-size: 15px; font-weight: 700; color: var(--text-1); }
 .lc-code { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }

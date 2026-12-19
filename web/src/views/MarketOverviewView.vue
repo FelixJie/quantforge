@@ -340,8 +340,8 @@ onMounted(() => load(false))
 .watch-item { font-size: 13px; line-height: 1.5; display: flex; gap: 8px; align-items: baseline; cursor: pointer; color: var(--text-1); }
 .watch-item:hover { text-decoration: underline; }
 .watch-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; position: relative; top: -1px; }
-.lv-risk .watch-dot { background: #dc2626; }
-.lv-warn .watch-dot { background: #d97706; }
+.lv-risk .watch-dot { background: var(--danger); }
+.lv-warn .watch-dot { background: var(--warning); }
 .lv-info .watch-dot { background: #3b82f6; }
 
 /* indices */

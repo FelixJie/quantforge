@@ -316,12 +316,12 @@ const intradayOption = computed(() => {
   const mainColor=isUp?'#dc2626':'#16a34a'
   return {
     backgroundColor:'#f5f7fa', animation:false,
-    tooltip:{ trigger:'axis', axisPointer:{type:'cross',crossStyle:{color:'#cbd5e1'}}, backgroundColor:'#ffffff', borderColor:'#e2e8f0', textStyle: { color: '#1e293b',fontSize:12},
+    tooltip:{ trigger:'axis', axisPointer:{type:'cross',crossStyle:{color:'#cbd5e1'}}, backgroundColor:'#101a2a', borderColor:'#34465f', textStyle: { color: '#eaf0fc',fontSize:12},
       formatter:params=>{const cp=params.find(p=>p.seriesName==='分时');const vp=params.find(p=>p.seriesName==='VWAP');if(!cp)return'';const chg=((cp.value-base)/base*100);return`<b>${cp.name}</b><br/>价格 <b style="color:${cp.value>=base?'#dc2626':'#16a34a'}">${cp.value}</b> (${chg>=0?'+':''}${chg.toFixed(2)}%)<br/>均价 <b style="color:#b45309">${vp?.value??'-'}</b>`}},
     grid:{top:12,left:72,right:60,bottom:24},
-    xAxis:{type:'category',data:times,boundaryGap:false,axisLine:{lineStyle:{color:'#e2e8f0'}},axisLabel:{color:'#64748b',fontSize:10}},
+    xAxis:{type:'category',data:times,boundaryGap:false,axisLine:{lineStyle:{color:'#34465f'}},axisLabel:{color:'#64748b',fontSize:10}},
     yAxis:[
-      {type:'value',scale:false,min:yMin,max:yMax,position:'left',splitLine:{lineStyle:{color:'#ffffff',type:'dashed'}},axisLabel:{color:'#94a3b8',fontSize:10},axisLine:{show:false}},
+      {type:'value',scale:false,min:yMin,max:yMax,position:'left',splitLine:{lineStyle:{color:'#233249',type:'dashed'}},axisLabel:{color:'#94a3b8',fontSize:10},axisLine:{show:false}},
       {type:'value',scale:false,min:yMin,max:yMax,position:'right',splitLine:{show:false},axisLabel:{color:'#94a3b8',fontSize:10,formatter:v=>{const p=((v-base)/base*100);return(p>=0?'+':'')+p.toFixed(1)+'%'}},axisLine:{show:false}},
     ],
     series:[
@@ -338,9 +338,9 @@ const intradayVolOption = computed(() => {
   const bars=intradayBars.value, times=bars.map(b=>b.datetime?.slice(11,16)||b.datetime), base=intradayBaseline.value
   return {
     backgroundColor:'#f5f7fa',animation:false,
-    tooltip:{trigger:'axis',backgroundColor:'#ffffff',borderColor:'#e2e8f0',textStyle: { color: '#1e293b',fontSize:11},formatter:p=>`${p[0].name}<br/>量 <b>${(p[0].value/1e4).toFixed(1)}万手</b>`},
+    tooltip:{trigger:'axis',backgroundColor:'#101a2a',borderColor:'#34465f',textStyle: { color: '#eaf0fc',fontSize:11},formatter:p=>`${p[0].name}<br/>量 <b>${(p[0].value/1e4).toFixed(1)}万手</b>`},
     grid:{top:4,left:72,right:60,bottom:24},
-    xAxis:{type:'category',data:times,boundaryGap:false,axisLine:{lineStyle:{color:'#e2e8f0'}},axisLabel:{color:'#64748b',fontSize:9}},
+    xAxis:{type:'category',data:times,boundaryGap:false,axisLine:{lineStyle:{color:'#34465f'}},axisLabel:{color:'#64748b',fontSize:9}},
     yAxis:{type:'value',splitLine:{show:false},axisLabel:{color:'#64748b',fontSize:9,formatter:v=>v>=1e4?(v/1e4).toFixed(0)+'w':v}},
     series:[{type:'bar',data:bars.map(b=>b.volume),barMaxWidth:6,itemStyle:{color:p=>bars[p.dataIndex]?.close>=base?'rgba(239,68,68,0.8)':'rgba(34,197,94,0.8)'}}],
   }
@@ -410,9 +410,9 @@ const klineOpt = computed(() => {
     backgroundColor: 'transparent', animation: false,
     tooltip: {
       trigger: 'axis',
-      axisPointer: { type: 'cross', crossStyle: { color: '#e2e8f0' } },
-      backgroundColor: '#ffffff', borderColor: '#e2e8f0',
-      textStyle: { color: '#1e293b', fontSize: 12 },
+      axisPointer: { type: 'cross', crossStyle: { color: '#34465f' } },
+      backgroundColor: '#101a2a', borderColor: '#34465f',
+      textStyle: { color: '#eaf0fc', fontSize: 12 },
       formatter: params => {
         const k = params.find(p => p.seriesName === 'K')
         if (!k) return ''
@@ -440,14 +440,14 @@ const klineOpt = computed(() => {
     ],
     xAxis: [
       { type: 'category', data: dates, gridIndex: 0, boundaryGap: true,
-        axisLine: { lineStyle: { color: '#ffffff' } }, axisLabel: { show: false } },
+        axisLine: { lineStyle: { color: '#233249' } }, axisLabel: { show: false } },
       { type: 'category', data: dates, gridIndex: 1, boundaryGap: true,
-        axisLine: { lineStyle: { color: '#ffffff' } },
+        axisLine: { lineStyle: { color: '#233249' } },
         axisLabel: { color: '#64748b', fontSize: 10 } },
     ],
     yAxis: [
       { type: 'value', scale: true, gridIndex: 0,
-        splitLine: { lineStyle: { color: '#ffffff', type: 'dashed' } },
+        splitLine: { lineStyle: { color: '#233249', type: 'dashed' } },
         axisLabel: { color: '#94a3b8', fontSize: 10 }, axisLine: { show: false } },
       { type: 'value', gridIndex: 1, splitNumber: 2, splitLine: { show: false },
         axisLabel: { color: '#64748b', fontSize: 9,
@@ -571,12 +571,12 @@ onMounted(() => {
 .hm-lbl  { font-size: 10px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; }
 .hm-val  { font-size: 13px; font-weight: 600; color: var(--text-1); }
 .risk-badge { padding: 2px 7px; border-radius: 10px; font-size: 11px; font-weight: 600; }
-.r-低 { background: #14532d33; color: #16a34a; }
+.r-低 { background: #14532d33; color: var(--success); }
 .r-中 { background: #78350f33; color: #b45309; }
-.r-高 { background: #7f1d1d33; color: #dc2626; }
+.r-高 { background: #7f1d1d33; color: var(--danger); }
 .ps-badge { padding: 2px 7px; border-radius: 8px; font-size: 11px; font-weight: 600; }
-.ps-momentum { background: rgba(37,99,235,0.14); color: #2563eb; }
-.ps-pring { background: rgba(8,145,178,0.14); color: #0891b2; }
+.ps-momentum { background: rgba(37,99,235,0.14); color: var(--accent); }
+.ps-pring { background: rgba(8,145,178,0.14); color: var(--cyan); }
 
 /* ── Status banner ── */
 .status-banner {
@@ -602,7 +602,7 @@ onMounted(() => {
   font-size: 15px; font-weight: 700; padding: 5px 14px;
   border-radius: 20px; width: fit-content;
 }
-.sbb-open   { background: #1d4ed822; color: #2563eb; }
+.sbb-open   { background: #1d4ed822; color: var(--accent); }
 .sbb-target { background: rgba(220,38,38,.13); color: var(--up); }
 .sbb-stop   { background: rgba(22,163,74,.13); color: var(--down); }
 .sbb-closed { background: rgba(100,116,139,.16); color: var(--text-2); }
@@ -611,8 +611,8 @@ onMounted(() => {
 .sb-bench   { font-size: 11px; color: var(--text-3); margin-top: 6px; }
 .sb-bench b { font-family: var(--font-mono); }
 .sb-excess  { margin-left: 8px; }
-.sb-bench .pos { color: #dc2626; }
-.sb-bench .neg { color: #16a34a; }
+.sb-bench .pos { color: var(--danger); }
+.sb-bench .neg { color: var(--success); }
 
 .sb-dates   { font-size: 12px; color: var(--text-3); display: flex; gap: 6px; flex-wrap: wrap; }
 .sb-dates b { color: var(--text-2); }
@@ -626,8 +626,8 @@ onMounted(() => {
 .sb-pl          { font-size: 10px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; width: 28px; }
 .sb-pv          { font-size: 13px; font-weight: 600; color: var(--text-1); font-family: var(--font-mono); }
 .sb-pv em       { font-style: normal; font-size: 11px; margin-left: 4px; }
-.sb-tgt em      { color: #16a34a; }
-.sb-stp em      { color: #dc2626; }
+.sb-tgt em      { color: var(--success); }
+.sb-stp em      { color: var(--danger); }
 
 /* Progress bar */
 .sb-progress {
@@ -635,8 +635,8 @@ onMounted(() => {
   display: flex; align-items: center; gap: 8px;
 }
 .sbp-label  { font-size: 10px; font-weight: 600; flex-shrink: 0; }
-.sbl-stop   { color: #dc2626; }
-.sbl-target { color: #16a34a; }
+.sbl-stop   { color: var(--danger); }
+.sbl-target { color: var(--success); }
 .sbp-track  {
   flex: 1; height: 6px; background: var(--bg-elevated);
   border-radius: 3px; position: relative; overflow: visible;
@@ -644,8 +644,8 @@ onMounted(() => {
 .sbp-fill   { height: 100%; border-radius: 3px; transition: width 0.4s; }
 .sbp-needle {
   position: absolute; top: 50%; transform: translate(-50%, -50%);
-  width: 12px; height: 12px; background: #fff;
-  border-radius: 50%; border: 2px solid #64748b;
+  width: 12px; height: 12px; background: var(--bg-surface);
+  border-radius: 50%; border: 2px solid var(--text-3);
   box-shadow: 0 0 0 2px rgba(15,23,42,0.12);
   transition: left 0.4s;
 }
@@ -686,10 +686,10 @@ onMounted(() => {
 .dt-mono { font-family: var(--font-mono); }
 .dt-pct  { font-weight: 700; font-family: var(--font-mono); }
 .dt-dim  { color: var(--text-3) !important; }
-.td-high { color: #dc2626; }
-.td-low  { color: #16a34a; }
-.td-up   { color: #dc2626; }
-.td-dn   { color: #16a34a; }
+.td-high { color: var(--danger); }
+.td-low  { color: var(--success); }
+.td-up   { color: var(--danger); }
+.td-dn   { color: var(--success); }
 
 .locked-tag {
   display: inline-block; margin-left: 5px;
@@ -699,28 +699,28 @@ onMounted(() => {
 }
 
 .status-chip { padding: 2px 7px; border-radius: 8px; font-size: 10px; font-weight: 600; }
-.st-hit  { background: #14532d33; color: #16a34a; }
-.st-stp  { background: #7f1d1d33; color: #dc2626; }
-.st-sell { background: #78350f33; color: #d97706; }
+.st-hit  { background: #14532d33; color: var(--success); }
+.st-stp  { background: #7f1d1d33; color: var(--danger); }
+.st-sell { background: #78350f33; color: var(--warning); }
 .st-open { background: var(--bg-elevated); color: var(--text-3); }
 
 /* ── Intraday modal ── */
 .intraday-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.7); z-index: 200; display: flex; align-items: center; justify-content: center; padding: 20px; backdrop-filter: blur(2px); }
-.intraday-modal { width: 100%; max-width: 720px; background: #f5f7fa; border: 1px solid #ffffff; border-radius: 10px; overflow: hidden; box-shadow: 0 32px 80px rgba(15,23,42,0.12); }
-.intraday-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; background: #f5f7fa; border-bottom: 1px solid #ffffff; gap: 12px; flex-wrap: wrap; }
+.intraday-modal { width: 100%; max-width: 720px; background: var(--bg-hover); border: 1px solid #ffffff; border-radius: 10px; overflow: hidden; box-shadow: 0 32px 80px rgba(15,23,42,0.12); }
+.intraday-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; background: var(--bg-hover); border-bottom: 1px solid #ffffff; gap: 12px; flex-wrap: wrap; }
 .intraday-title { display: flex; flex-direction: column; gap: 2px; }
 .iday-name  { font-size: 14px; font-weight: 700; color: var(--text-1); }
-.iday-date  { font-size: 11px; color: #64748b; }
+.iday-date  { font-size: 11px; color: var(--text-3); }
 .intraday-stats { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; flex: 1; justify-content: flex-end; }
 .istat { font-size: 13px; font-weight: 700; }
 .istat-item { font-size: 12px; color: #94a3b8; }
 .istat-item b { color: var(--text-1); }
-.iday-close { background: none; border: 1px solid #e2e8f0; color: #94a3b8; border-radius: 6px; padding: 3px 9px; cursor: pointer; font-size: 13px; }
+.iday-close { background: none; border: 1px solid var(--border-light); color: #94a3b8; border-radius: 6px; padding: 3px 9px; cursor: pointer; font-size: 13px; }
 .iday-close:hover { color: var(--text-1); }
-.intraday-loading { display: flex; align-items: center; gap: 10px; padding: 60px; justify-content: center; background: #f5f7fa; color: #64748b; }
-.iday-empty { padding: 40px; text-align: center; color: #64748b; background: #f5f7fa; }
-.up { color: #dc2626; }
-.dn { color: #16a34a; }
+.intraday-loading { display: flex; align-items: center; gap: 10px; padding: 60px; justify-content: center; background: var(--bg-hover); color: var(--text-3); }
+.iday-empty { padding: 40px; text-align: center; color: var(--text-3); background: var(--bg-hover); }
+.up { color: var(--danger); }
+.dn { color: var(--success); }
 
 /* ── Overview card ── */
 .ov-card { display: flex; gap: 24px; padding: 16px 20px; flex-wrap: wrap; }

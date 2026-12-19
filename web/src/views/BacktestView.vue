@@ -387,9 +387,9 @@ const klineOpt = computed(() => {
     backgroundColor: 'transparent', animation: false,
     tooltip: {
       trigger: 'axis',
-      axisPointer: { type: 'cross', crossStyle: { color: '#e2e8f0' } },
-      backgroundColor: '#ffffff', borderColor: '#e2e8f0',
-      textStyle: { color: '#1e293b', fontSize: 12 },
+      axisPointer: { type: 'cross', crossStyle: { color: '#34465f' } },
+      backgroundColor: '#101a2a', borderColor: '#34465f',
+      textStyle: { color: '#eaf0fc', fontSize: 12 },
       formatter: params => {
         const k = params.find(p => p.seriesName === 'K')
         const v = params.find(p => p.seriesName === 'Vol')
@@ -418,15 +418,15 @@ const klineOpt = computed(() => {
     ],
     xAxis: [
       { type: 'category', data: dates, gridIndex: 0, boundaryGap: true,
-        axisLine: { lineStyle: { color: '#ffffff' } }, axisLabel: { show: false } },
+        axisLine: { lineStyle: { color: '#233249' } }, axisLabel: { show: false } },
       { type: 'category', data: dates, gridIndex: 1, boundaryGap: true,
-        axisLine: { lineStyle: { color: '#ffffff' } },
+        axisLine: { lineStyle: { color: '#233249' } },
         axisLabel: { color: '#64748b', fontSize: 10,
           interval: Math.max(0, Math.floor(n / 6) - 1) } },
     ],
     yAxis: [
       { type: 'value', scale: true, gridIndex: 0,
-        splitLine: { lineStyle: { color: '#ffffff', type: 'dashed' } },
+        splitLine: { lineStyle: { color: '#233249', type: 'dashed' } },
         axisLabel: { color: '#94a3b8', fontSize: 10 }, axisLine: { show: false } },
       { type: 'value', gridIndex: 1, splitNumber: 2, splitLine: { show: false },
         axisLabel: { color: '#64748b', fontSize: 9,
@@ -458,7 +458,7 @@ const equityOpt = computed(() => {
     backgroundColor: 'transparent', animation: false,
     tooltip: { trigger: 'axis', formatter: p => `${p[0].name}<br/>¥${p[0].value?.toLocaleString()}` },
     grid: { left: 72, right: 16, top: 10, bottom: 28 },
-    xAxis: { type: 'category', data: ec.map(d => d.date), axisLabel: { color: '#cbd5e1', fontSize: 10 }, axisLine: { lineStyle: { color: '#ffffff' } } },
+    xAxis: { type: 'category', data: ec.map(d => d.date), axisLabel: { color: '#cbd5e1', fontSize: 10 }, axisLine: { lineStyle: { color: '#233249' } } },
     yAxis: { type: 'value', axisLabel: { color: '#cbd5e1', fontSize: 10, formatter: v => '¥'+(v/1e4).toFixed(0)+'w' }, splitLine: { lineStyle: { color: '#f5f7fa' } } },
     series: [{
       type: 'line', data: ec.map(d => d.equity), smooth: true, symbol: 'none',
@@ -632,7 +632,7 @@ onUnmounted(() => {
 .drop-row:hover { background: var(--bg-hover); }
 .dr-code { font-family: var(--font-mono); font-size: 13px; font-weight: 700; color: var(--accent); min-width: 52px; }
 .dr-name { flex: 1; font-size: 13px; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dr-tag { font-size: 10px; background: #16a34a22; color: #16a34a; padding: 1px 5px; border-radius: 3px; white-space: nowrap; }
+.dr-tag { font-size: 10px; background: #16a34a22; color: var(--success); padding: 1px 5px; border-radius: 3px; white-space: nowrap; }
 .dr-mkt  { font-size: 10px; color: var(--text-3); font-family: var(--font-mono); }
 .dr-date { font-size: 10px; color: var(--text-3); font-family: var(--font-mono); margin-left: auto; margin-right: 4px; }
 .ai-tag  { background: #4338ca22; color: #6366f1; }
@@ -704,7 +704,7 @@ onUnmounted(() => {
 /* Info/error */
 .info-row { display: flex; align-items: center; gap: 10px; padding: 14px 16px; }
 .err-box { background: #fef2f2; border: 1px solid #7f1d1d; border-radius: var(--radius-md); padding: 14px 16px; }
-.err-msg { font-size: 13px; color: #dc2626; }
+.err-msg { font-size: 13px; color: var(--danger); }
 .dl-msg { font-size: 12px; color: var(--text-2); margin-top: 6px; display: flex; align-items: center; gap: 6px; }
 .report-link { color: var(--accent); font-size: 13px; text-decoration: none; }
 .report-link:hover { text-decoration: underline; }

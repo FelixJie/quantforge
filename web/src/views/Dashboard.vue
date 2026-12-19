@@ -485,7 +485,7 @@ const volChartOption = computed(() => {
     grid: { left: 4, right: 4, top: 26, bottom: 0, containLabel: true },
     tooltip: {
       trigger: 'axis', axisPointer: { type: 'shadow' },
-      backgroundColor: 'rgba(255,255,255,.97)', borderColor: '#e2e6ee',
+      backgroundColor: 'rgba(16,26,42,0.97)', borderColor: '#34465f',
       textStyle: { color: '#3a4356', fontSize: 11 },
       formatter(params) {
         const it = items[params[0]?.dataIndex]
@@ -502,7 +502,7 @@ const volChartOption = computed(() => {
     },
     xAxis: {
       type: 'category', data: dates,
-      axisLine: { lineStyle: { color: '#e2e6ee' } }, axisTick: { show: false },
+      axisLine: { lineStyle: { color: '#34465f' } }, axisTick: { show: false },
       axisLabel: { color: '#8a94a6', fontSize: 10, interval: Math.max(0, Math.round(dates.length / 8) - 1) },
     },
     yAxis: [
@@ -937,8 +937,8 @@ onUnmounted(() => {
 .mvr-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 2px; }
 .mvr-cap { font-size: 11px; color: var(--text-3); display: inline-flex; align-items: center; gap: 5px; }
 .mvr-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
-.mvr-dot.bar { background: #2563eb; }
-.mvr-dot.line { background: #d97706; border-radius: 50%; height: 3px; width: 12px; }
+.mvr-dot.bar { background: var(--accent); }
+.mvr-dot.line { background: var(--warning); border-radius: 50%; height: 3px; width: 12px; }
 .mvr-range { display: inline-flex; gap: 4px; }
 .mvr-range button { font-size: 11px; padding: 2px 9px; border-radius: 4px; border: 1px solid var(--border); background: transparent; color: var(--text-3); cursor: pointer; }
 .mvr-range button.on { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, transparent); font-weight: 600; }
@@ -958,11 +958,11 @@ onUnmounted(() => {
 .sp-title svg { color: var(--accent); }
 .sp-phase { font-size: 12.5px; font-weight: 700; border-radius: 999px; padding: 3px 12px; }
 .sp-phase.sm { font-size: 11px; padding: 2px 9px; }
-.p-hot { color: #fff; background: #dc2626; }
+.p-hot { color: #fff; background: var(--danger); }
 .p-ferment { color: #fff; background: #ea580c; }
-.p-warm { color: #fff; background: #16a34a; }
-.p-ebb { color: #e2e8f0; background: #64748b; }
-.p-ice { color: #fff; background: #2563eb; }
+.p-warm { color: #fff; background: var(--success); }
+.p-ebb { color: var(--border-light); background: var(--text-3); }
+.p-ice { color: #fff; background: var(--accent); }
 .p-split { color: #fff; background: #7c3aed; }
 .p-flat { color: var(--text-2); background: var(--bg-hover); }
 .sp-arrow { color: var(--text-3); font-size: 12px; }

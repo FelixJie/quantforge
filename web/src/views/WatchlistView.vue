@@ -2712,7 +2712,7 @@ watch(tab, (newTab) => {
   background: var(--bg-base); border: 1px solid var(--border); color: var(--text-2);
 }
 .news-type-tag.ann { background: rgba(234,179,8,.14); border-color: rgba(234,179,8,.4); color: #b88700; }
-.news-type-tag.chg { background: rgba(59,130,246,.14); border-color: rgba(59,130,246,.4); color: #2563eb; }
+.news-type-tag.chg { background: rgba(59,130,246,.14); border-color: rgba(59,130,246,.4); color: var(--accent); }
 .news-digest { font-size: 12px; color: var(--text-2); margin-top: 3px; line-height: 1.5;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .news-foot { display: flex; gap: 10px; margin-top: 5px; font-size: 11px; color: var(--text-3); }

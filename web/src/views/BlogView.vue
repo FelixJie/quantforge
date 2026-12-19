@@ -547,7 +547,7 @@ onUnmounted(() => {
 
 .error-banner {
   background: rgba(240,80,96,.08); border: 1px solid rgba(240,80,96,.3);
-  color: #dc2626; padding: 8px 12px; border-radius: var(--radius-md);
+  color: var(--danger); padding: 8px 12px; border-radius: var(--radius-md);
   font-size: 12px; margin-bottom: 12px;
 }
 
@@ -570,7 +570,7 @@ onUnmounted(() => {
 .switch-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); cursor: pointer; }
 .settings-actions { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
 .config-msg { font-size: 12px; color: var(--success); }
-.config-msg.err { color: #dc2626; }
+.config-msg.err { color: var(--danger); }
 .cookie-row { display: flex; align-items: center; gap: 8px; }
 .cookie-row .cookie-input { flex: 1; }
 .cred-pill { font-size: 11px; padding: 3px 10px; border-radius: 999px; white-space: nowrap; border: 1px solid var(--border); }
@@ -582,7 +582,7 @@ onUnmounted(() => {
 /* ── 扫码授权区 ── */
 .qr-row { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
 .qr-box { position: relative; width: 180px; border: 1px solid var(--border);
-          border-radius: var(--radius-md); overflow: hidden; background: #fff; flex: none; }
+          border-radius: var(--radius-md); overflow: hidden; background: var(--bg-surface); flex: none; }
 .qr-box img { display: block; width: 100%; }
 .qr-box img.dim { filter: grayscale(1); opacity: .35; }
 .qr-mask { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -625,7 +625,7 @@ onUnmounted(() => {
 .content-html :deep(a) { color: var(--accent); }
 .content-html :deep(img) { max-width: 100%; border-radius: var(--radius-md); margin: 8px 0; cursor: zoom-in; }
 .content-html :deep(.zsxq-tag) { color: var(--accent); }
-.content-html :deep(.zsxq-at) { color: #2563eb; }
+.content-html :deep(.zsxq-at) { color: var(--accent); }
 .content-html :deep(.zsxq-label) { font-weight: 700; color: var(--text-2); margin-top: 12px; }
 /* 个股链接：加黑 + A股红 + 可点击跳详情 */
 .content-html :deep(a.stock-ref) {

@@ -11,6 +11,7 @@ import App from './App.vue'
 import AuthView from './views/AuthView.vue'
 import Dashboard from './views/Dashboard.vue'
 import { useAuthStore } from './stores/auth'
+import { currentModule } from './investment/modules'
 
 // ── API 基地址 ──────────────────────────────────────────────
 // Web(浏览器/dev/部署):空串 → 走相对 /api,由 Vite 代理或 nginx 转发。
@@ -88,6 +89,7 @@ const router = createRouter({
     { path: '/auth', component: AuthView },
     { path: '/', component: () => import('./investment/Terminal.vue') },
     { path: '/a-share', component: Dashboard },
+    { path: '/tools', component: { render: () => null } },
     { path: '/market-overview', component: MarketOverviewView },
     { path: '/report', component: DailyReportView },
     { path: '/morning', component: DailyReportView },
@@ -154,10 +156,10 @@ const pinia = createPinia()
 const app = createApp(App)
 app.use(pinia)
 app.use(router)
-// 全站 ECharts 默认主题:主题本体在 src/charts.js 里 registerTheme('qf-light')
+// 全站 ECharts 默认主题:主题本体在 src/charts.js 里 registerTheme('qf-terminal')
 // (echarts 不进首包,主题注册跟随 charts.js 首次 import 时执行)。
 // vue-echarts 通过 inject('ecTheme') 读取,所有 <v-chart> 自动套用。
-app.provide('ecTheme', 'qf-light')
+app.provide('ecTheme', 'qf-terminal')
 
 const authStore = useAuthStore()
 
@@ -188,6 +190,7 @@ axios.interceptors.response.use(
 
 // Route guard
 router.beforeEach(async (to, from, next) => {
+  document.title = (currentModule(to)?.title || (to.path === '/tools' ? '功能工作台' : to.path.startsWith('/stock/') ? '个股研究' : 'Stock Trade AI')) + ' · Stock Trade AI'
   const isAuthPage = to.path === '/auth'
   const isAuthenticated = authStore.isAuthenticated
 
@@ -205,7 +208,7 @@ router.beforeEach(async (to, from, next) => {
   }
 
   // 管理后台守卫：非管理员账号直接弹回首页（后端也会 403 兜底）
-  if (to.meta?.requiresAdmin && !authStore.isAdmin) {
+  if ((to.meta?.requiresAdmin || (to.path === '/' && to.query.page === 'admin')) && !authStore.isAdmin) {
     next('/')
     return
   }

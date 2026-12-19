@@ -26,7 +26,7 @@
 .st3 input[type=checkbox] {accent-color:#468cf9;vertical-align:-2px;width:15px;height:15px}
 .st3 input::placeholder {color:#8192ad}
 .st3 .st-flex>select {width:auto;margin-top:0;padding:5px 8px;font-size:12px}
-.st3 main {overflow:auto;flex:1;scrollbar-color:#30415c transparent}
+.st3 .st-content {overflow:auto;flex:1;scrollbar-color:#30415c transparent}
 .st3 header {display:flex;align-items:center;gap:32px;padding:0 2.2vw;border-bottom:1px solid var(--edge);background:#0d1521;min-height:62px}
 .st-brand,.st-tools,.st3 nav,.st-actions,.st-flex,.st-legend,.st3 footer,.st3 .st-tools>a,.st3 footer span,.st-phase,.st-banner {display:flex;align-items:center;gap:10px}
 .st-brand {font-size:19px;letter-spacing:-.7px;font-weight:700;white-space:nowrap}

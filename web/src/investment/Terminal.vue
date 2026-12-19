@@ -1,9 +1,10 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Activity, PanelsTopLeft, Wallet, History as HistoryIcon, Settings2, Bell, LogOut, X, RotateCw, Plus, ArrowUpRight, BookOpen } from 'lucide-vue-next'
+import { Activity, PanelsTopLeft, Wallet, History as HistoryIcon, Settings2, X, RotateCw, Plus, BookOpen } from 'lucide-vue-next'
 import { useAuthStore } from '../stores/auth'
 import { request, message, fmt, pct, tone, stamp } from './shared'
+import { fetchBoard } from './board'
 import Radar from './Radar.vue'
 import Decision from './Decision.vue'
 import History from './History.vue'
@@ -30,7 +31,7 @@ async function reload(){
   if(busy.value)return
   busy.value=true
   try {
-    const data=await request('board')
+    const data=await fetchBoard()
     if(board.value && data.notices[0]?.id> (board.value.notices[0]?.id||0))toast(data.notices[0].message)
     board.value=data
     error.value=''
@@ -73,8 +74,17 @@ async function save(){
   } catch(e){modalError.value=message(e)}
   finally{saving.value=false}
 }
-function logout(){auth.logout();router.push('/auth')}
 function resume(){if(!document.hidden)reload()}
+watch([() => !!board.value, () => route.query.panel, () => route.query.symbol], () => {
+  if (!board.value || !dialog.value) return
+  if (['alerts', 'prefs'].includes(route.query.panel)) open(route.query.panel)
+  else if (route.query.symbol && /^[0-9]{6}$/.test(route.query.symbol)) open('track', route.query.symbol)
+})
+function clearIntent(){
+  if (!route.query.panel && !route.query.symbol) return
+  const { panel, symbol, ...query } = route.query
+  router.replace({ path: '/', query })
+}
 onMounted(()=>{
   reload()
   timer=setInterval(resume,20000)
@@ -86,21 +96,8 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(clock);clearTimeout(dismiss)
 
 <template>
 <div class="st3">
-  <header>
-    <div class="st-brand"><span class="st-logo"><i/><i/><i/></span>Stock Trade <em>AI</em></div>
-    <nav>
-      <button v-for="[id,title,icon] in nav" :key="id" :class="{selected:mode===id}" @click="go(id)">
-        <component :is="icon" :size="16"/>{{title}}
-      </button>
-    </nav>
-    <div class="st-tools">
-      <router-link to="/a-share">全部功能 <ArrowUpRight :size="14"/></router-link>
-      <button title="通知中心" aria-label="通知中心" @click="open('alerts')" :disabled="!board"><Bell :size="18"/><i v-if="unread"/></button>
-      <button class="st-avatar" title="订阅设置" aria-label="订阅设置" @click="open('prefs')" :disabled="!board">{{auth.user?.username?.[0]?.toUpperCase()}}</button>
-      <button title="退出登录" aria-label="退出登录" @click="logout"><LogOut :size="16"/></button>
-    </div>
-  </header>
-  <main ref="workspace">
+
+  <div ref="workspace" class="st-content">
     <div class="st-wrap">
       <div class="st-heading">
         <div class="st-actions"><h1>{{mode==='home'?'A 股交易指挥台':page[1]}}</h1>
@@ -149,8 +146,8 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(clock);clearTimeout(dismiss)
         <footer><span><Activity :size="13"/> 沪深 A 股 · 人民币 · 北京时间</span><span>规则筛选仅供研究 · 当日买入部分受 T+1 限制 · 不自动下单</span></footer>
       </template>
     </div>
-  </main>
-  <dialog ref="dialog" @click.self="dialog.close()" aria-labelledby="st-dialog-title">
+  </div>
+  <dialog ref="dialog" @click.self="dialog.close()" @close="clearIntent" aria-labelledby="st-dialog-title">
     <div class="st-dialog">
       <div class="st-flex"><h2 id="st-dialog-title">{{modalTitle[modal]}}</h2><button aria-label="关闭" @click="dialog.close()"><X :size="20"/></button></div>
       <Decision v-if="modal==='decision'||modal==='snapshot'" :card="record" :historical="modal==='snapshot'" @track="open('track',$event)" @snapshot="snapshot"/>

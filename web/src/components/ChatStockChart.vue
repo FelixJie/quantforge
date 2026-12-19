@@ -112,8 +112,8 @@ const areaPoints = computed(() => {
 .cs-name { margin-left: 6px; color: var(--text-2); font-family: inherit; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cs-meta { display: flex; align-items: baseline; gap: 8px; }
 .cs-last { color: var(--text-1); font-weight: 600; }
-.cs-pct.up { color: var(--up, #dc2626); }
-.cs-pct.down { color: var(--down, #16a34a); }
+.cs-pct.up { color: var(--up, var(--danger)); }
+.cs-pct.down { color: var(--down, var(--success)); }
 .cs-tag { color: var(--text-3); font-size: 11px; }
 .cs-svg { width: 100%; height: 56px; margin-top: 4px; display: block; }
 </style>

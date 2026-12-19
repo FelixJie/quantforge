@@ -564,11 +564,11 @@ const gaugeOption = (conf) => ({
     radius: '95%', center: ['50%', '65%'],
     progress: { show: true, width: 12, roundCap: true,
       itemStyle: { color: conf >= 70 ? '#dc2626' : conf >= 50 ? '#f59e0b' : '#64748b' } },
-    axisLine: { lineStyle: { width: 12, color: [[1, '#e2e8f0']] } },
+    axisLine: { lineStyle: { width: 12, color: [[1, '#34465f']] } },
     pointer: { show: false }, axisTick: { show: false },
     splitLine: { show: false }, axisLabel: { show: false },
     detail: { valueAnimation: true, fontSize: 22, fontWeight: 700, offsetCenter: [0, '10%'],
-      formatter: '{value}', color: '#1e293b' },
+      formatter: '{value}', color: '#eaf0fc' },
     data: [{ value: conf || 0 }],
   }],
 })
@@ -578,7 +578,7 @@ const accLineOption = (recent) => ({
   grid: { left: 36, right: 16, top: 16, bottom: 28 },
   tooltip: { trigger: 'axis', formatter: p => `${p[0].name}<br/>命中率 ${p[0].value == null ? '-' : Math.round(p[0].value*100)+'%'}<br/>${p[0].data?.n}条` },
   xAxis: { type: 'category', data: recent.map(r => fmtDate(r.date)), axisLabel: { fontSize: 10, color: '#64748b' } },
-  yAxis: { type: 'value', max: 1, axisLabel: { formatter: v => Math.round(v*100)+'%', fontSize: 10, color: '#64748b' }, splitLine: { lineStyle: { color: '#e2e8f0' } } },
+  yAxis: { type: 'value', max: 1, axisLabel: { formatter: v => Math.round(v*100)+'%', fontSize: 10, color: '#64748b' }, splitLine: { lineStyle: { color: '#34465f' } } },
   series: [{
     type: 'line', smooth: true, symbol: 'circle', symbolSize: 5,
     data: recent.map(r => ({ value: r.hit_rate, n: r.n })),
@@ -649,7 +649,7 @@ const curveOption = (bars, fc) => {
   return {
     backgroundColor: 'transparent', animation: false,
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }] },
-      backgroundColor: '#fff', borderColor: CGRID, textStyle: { color: '#1e293b', fontSize: 11 },
+      backgroundColor: '#101a2a', borderColor: CGRID, textStyle: { color: '#eaf0fc', fontSize: 11 },
       formatter: ps => {
         if (!ps?.length) return ''
         const idx = ps[0].dataIndex
@@ -868,7 +868,7 @@ onMounted(() => loadForecast())
 .tp-headline-name { font-size: 18px; font-weight: 700; color: var(--text-1); }
 .tp-agree-tag { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--bg-hover); color: var(--text-3); }
 .tp-agree-tag.high { background: rgba(220,38,38,0.1); color: var(--up); }
-.tp-agree-tag.low { background: rgba(245,158,11,0.12); color: #d97706; }
+.tp-agree-tag.low { background: rgba(245,158,11,0.12); color: var(--warning); }
 .tp-conf-row { display: flex; gap: 16px; align-items: center; margin-bottom: 14px; }
 .tp-conf-gauge { width: 160px; }
 .tp-conf-meta { display: flex; flex-direction: column; gap: 2px; }
@@ -924,7 +924,7 @@ onMounted(() => loadForecast())
 .tp-curve-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
 .tp-curve-legend { font-size: 10px; color: var(--text-3); display: flex; align-items: center; gap: 8px; }
 .tp-curve-legend .lg { display: inline-block; width: 14px; height: 2px; margin-right: 2px; vertical-align: middle; }
-.tp-curve-legend .lg-hist { background: #2563eb; }
+.tp-curve-legend .lg-hist { background: var(--accent); }
 .tp-curve-legend .lg-fc { background: var(--text-3); }
 .tp-curve-legend .lg-fc.up { background: var(--up); }
 .tp-curve-legend .lg-fc.down { background: var(--down); }

@@ -812,7 +812,7 @@ const histFenshiOption = computed(() => {
   return {
     backgroundColor: BG, animation: false,
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }] },
-      backgroundColor: '#fff', borderColor: GRID, textStyle: { color: '#1e293b', fontSize: 11 },
+      backgroundColor: '#101a2a', borderColor: GRID, textStyle: { color: '#eaf0fc', fontSize: 11 },
       formatter: ps => {
         const pp = ps.find(x => x.seriesName === '价格'); if (!pp || pp.value == null) return ''
         const c = (pp.value - base) / base * 100
@@ -1038,9 +1038,9 @@ const klineOption = computed(() => {
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }],
         lineStyle: { color: '#b6c2d6' }, crossStyle: { color: '#b6c2d6' },
         label: { backgroundColor: '#3d4a63', fontSize: 10 } },
-      backgroundColor: 'rgba(255,255,255,0.96)', borderColor: '#e8ecf3', borderWidth: 1,
+      backgroundColor: 'rgba(16,26,42,0.97)', borderColor: '#233249', borderWidth: 1,
       padding: [7, 10],
-      textStyle: { color: '#17233d', fontSize: 11 },
+      textStyle: { color: '#eaf0fc', fontSize: 11 },
       extraCssText: 'box-shadow: 0 4px 14px rgba(23,32,54,0.12); border-radius: 6px;',
       formatter: klineTooltip },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
@@ -1048,14 +1048,14 @@ const klineOption = computed(() => {
     dataZoom: [
       { type: 'inside', xAxisIndex: xAxes.map((_, i) => i), start: zoomStart.value, end: 100 },
       { type: 'slider', xAxisIndex: xAxes.map((_, i) => i), height: 15, bottom: 5, start: zoomStart.value, end: 100,
-        borderColor: '#e8ecf3', backgroundColor: 'transparent',
+        borderColor: '#233249', backgroundColor: 'transparent',
         fillerColor: 'rgba(37,99,235,0.07)',
         handleStyle: { color: '#fff', borderColor: '#9fb0cc' },
         moveHandleStyle: { color: '#c9d5e8' },
         emphasis: { handleStyle: { borderColor: '#2563eb' }, moveHandleStyle: { color: '#2563eb' } },
         dataBackground: { lineStyle: { color: '#dfe6f2' }, areaStyle: { color: 'rgba(37,99,235,0.05)' } },
         selectedDataBackground: { lineStyle: { color: '#2563eb' }, areaStyle: { color: 'rgba(37,99,235,0.10)' } },
-        textStyle: { color: '#74839f', fontSize: 9 },
+        textStyle: { color: '#95a6c0', fontSize: 9 },
         brushSelect: false },
     ],
     series,
@@ -1250,7 +1250,7 @@ const fenshiOption = computed(() => {
       return `{p|${Number(v).toFixed(2)}}\n{${tag}|${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%}`
     },
     rich: {
-      p: { color: '#17233d', fontSize: 10, fontWeight: 700, lineHeight: 13, align: 'left', fontFamily: numFont },
+      p: { color: '#eaf0fc', fontSize: 10, fontWeight: 700, lineHeight: 13, align: 'left', fontFamily: numFont },
       u: { color: UP, fontSize: 9, lineHeight: 11, align: 'left', fontFamily: numFont },
       d: { color: DOWN, fontSize: 9, lineHeight: 11, align: 'left', fontFamily: numFont },
     },
@@ -1268,7 +1268,7 @@ const fenshiOption = computed(() => {
       lineStyle: { color: FS_LINE, width: 1.4 },
       areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: FS_LINE + '26' }, { offset: 1, color: FS_LINE + '00' }] } },
       markLine: { silent: true, symbol: 'none', lineStyle: { color: '#b6c2d6' }, data: [{ yAxis: base }],
-        label: { formatter: `昨收 ${base}`, color: '#74839f', fontSize: 9, position: 'insideStartTop' } } },
+        label: { formatter: `昨收 ${base}`, color: '#95a6c0', fontSize: 9, position: 'insideStartTop' } } },
     { name: '均价', type: 'line', data: avgsF, xAxisIndex: 0, yAxisIndex: 0, showSymbol: false,
       connectNulls: false, lineStyle: { color: '#e8a825', width: 1 } },
   ]
@@ -1292,9 +1292,9 @@ const fenshiOption = computed(() => {
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }],
         lineStyle: { color: '#b6c2d6' }, crossStyle: { color: '#b6c2d6' },
         label: { backgroundColor: '#3d4a63', fontSize: 10 } },
-      backgroundColor: 'rgba(255,255,255,0.96)', borderColor: '#e8ecf3', borderWidth: 1,
+      backgroundColor: 'rgba(16,26,42,0.97)', borderColor: '#233249', borderWidth: 1,
       padding: [7, 10],
-      textStyle: { color: '#17233d', fontSize: 11 },
+      textStyle: { color: '#eaf0fc', fontSize: 11 },
       extraCssText: 'box-shadow: 0 4px 14px rgba(23,32,54,0.12); border-radius: 6px;',
       formatter: ps => {
         const pp = ps.find(x => x.seriesName === '价格'); if (!pp || pp.value == null) return ''
@@ -1451,11 +1451,11 @@ watch(() => props.symbol, sym => {
 .fresh-buy { padding: 11px 16px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
   background: linear-gradient(90deg, rgba(220,38,38,.12), rgba(220,38,38,.03));
   border: 1px solid rgba(220,38,38,.35); }
-.fb-badge { font-weight: 800; font-size: 14px; color: #dc2626; }
+.fb-badge { font-weight: 800; font-size: 14px; color: var(--danger); }
 .fb-date { font-size: 12px; color: var(--text-3); }
 .fb-levels { display: flex; gap: 14px; flex-wrap: wrap; margin-left: auto; }
 .fb-levels em { font-style: normal; font-size: 13px; font-weight: 600; color: var(--text-2); }
-.fb-levels em.up { color: #dc2626; }
+.fb-levels em.up { color: var(--danger); }
 .fb-levels em.down { color: var(--down); }
 .fb-levels em i { font-style: normal; opacity: .8; }
 
@@ -1464,7 +1464,7 @@ watch(() => props.symbol, sym => {
 .ic-loading { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .ic-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .ic-chip { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--bg-elevated); color: var(--text-2); border: 1px solid var(--border); }
-.ic-chip.ic-industry { background: rgba(37,99,235,.1); color: #2563eb; border-color: rgba(37,99,235,.3); font-weight: 600; }
+.ic-chip.ic-industry { background: rgba(37,99,235,.1); color: var(--accent); border-color: rgba(37,99,235,.3); font-weight: 600; }
 .ic-chip.ic-top { background: rgba(124,58,237,.12); color: #7c3aed; border-color: rgba(124,58,237,.35); font-weight: 700; }
 .ic-reason { font-size: 12px; line-height: 1.5; }
 .ic-reason b { color: #7c3aed; }
@@ -1489,14 +1489,14 @@ watch(() => props.symbol, sym => {
 .mom-card { padding: 12px 16px; display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
 .mom-gauge { display: flex; align-items: center; gap: 10px; }
 .mom-score { font-size: 30px; font-weight: 800; line-height: 1; min-width: 56px; text-align: center; color: var(--text-1); }
-.mom-score.sc-strong { color: #2563eb; }
+.mom-score.sc-strong { color: var(--accent); }
 .mom-score.sc-weak { color: #f59e0b; }
-.mom-score.sc-mid { color: var(--text-2, #64748b); }
+.mom-score.sc-mid { color: var(--text-2, var(--text-3)); }
 .mom-meta { display: flex; flex-direction: column; gap: 4px; }
 .mom-state { font-size: 13px; font-weight: 700; padding: 2px 10px; border-radius: 999px; align-self: flex-start; }
-.st-buy { background: rgba(37,99,235,.12); color: #2563eb; }
-.st-sell { background: rgba(245,158,11,.14); color: #d97706; }
-.st-reduce { background: rgba(217,119,6,.12); color: #d97706; }
+.st-buy { background: rgba(37,99,235,.12); color: var(--accent); }
+.st-sell { background: rgba(245,158,11,.14); color: var(--warning); }
+.st-reduce { background: rgba(217,119,6,.12); color: var(--warning); }
 .st-hold { background: rgba(138,148,166,.14); color: var(--text-3); }
 .mom-dir { font-size: 12px; }
 .mom-levels { display: flex; gap: 18px; flex-wrap: wrap; }
@@ -1513,12 +1513,12 @@ watch(() => props.symbol, sym => {
 .rt-title { font-size: 14px; font-weight: 700; color: var(--text-1); }
 .rt-level { font-size: 12px; font-weight: 700; padding: 2px 10px; border-radius: 999px; }
 .rl-低 { background: rgba(22,163,74,.12); color: var(--down); }
-.rl-中 { background: rgba(245,158,11,.14); color: #d97706; }
+.rl-中 { background: rgba(245,158,11,.14); color: var(--warning); }
 .rl-高 { background: rgba(220,38,38,.12); color: var(--up); }
 .risk-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .risk-item { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.4; color: var(--text-2); }
 .ri-dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; flex: none; }
-.ri-dot.rl-低 { background: var(--down); } .ri-dot.rl-中 { background: #d97706; } .ri-dot.rl-高 { background: var(--up); }
+.ri-dot.rl-低 { background: var(--down); } .ri-dot.rl-中 { background: var(--warning); } .ri-dot.rl-高 { background: var(--up); }
 .ri-msg { flex: 1; }
 .rt-empty { font-size: 13px; padding: 6px 0; }
 .rt-metrics { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; }
@@ -1529,10 +1529,10 @@ watch(() => props.symbol, sym => {
 .tgt-val em { font-size: 13px; font-weight: 700; font-style: normal; }
 .tgt-sub { font-size: 11px; }
 .tgt-ratings { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.rating-chip { font-size: 11px; padding: 2px 8px; border-radius: 6px; background: var(--bg-subtle, #f1f5f9); color: var(--text-2); }
+.rating-chip { font-size: 11px; padding: 2px 8px; border-radius: 6px; background: var(--bg-subtle, var(--bg-hover)); color: var(--text-2); }
 .tgt-recent { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
 .recent-row { display: grid; grid-template-columns: 1fr auto auto auto; gap: 10px; font-size: 12px; align-items: center; }
-.rr-rating { color: #2563eb; } .rr-target { font-weight: 700; color: var(--text-1); } .rr-date { color: var(--text-3); }
+.rr-rating { color: var(--accent); } .rr-target { font-weight: 700; color: var(--text-1); } .rr-date { color: var(--text-3); }
 
 /* 行情头 */
 .quote-head { padding: 14px 18px; }
@@ -1556,7 +1556,7 @@ watch(() => props.symbol, sym => {
 .period-tabs { display: flex; gap: 2px; background: var(--bg-hover); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 2px; }
 .ptab { padding: 4px 12px; font-size: 12.5px; color: var(--text-2); background: transparent; border: none; border-radius: calc(var(--radius-md) - 3px); cursor: pointer; transition: all .15s; }
 .ptab:hover { color: var(--text-1); }
-.ptab.active { background: #fff; color: var(--accent); font-weight: 700; box-shadow: 0 1px 3px rgba(23,32,54,0.10); }
+.ptab.active { background: var(--bg-surface); color: var(--accent); font-weight: 700; box-shadow: 0 1px 3px rgba(23,32,54,0.10); }
 .tb-spacer { flex: 1; }
 .ind-config { position: relative; }
 .ind-btn-toggle { font-size: 12px; color: var(--text-2); background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 5px 12px; cursor: pointer; }
@@ -1791,23 +1791,23 @@ watch(() => props.symbol, sym => {
 .markdown-body :deep(tr:nth-child(even) td) { background: var(--bg-base); }
 .markdown-body :deep(blockquote) { border-left: 3px solid var(--border-light); margin: 10px 0; padding: 4px 14px; color: var(--text-3); background: var(--bg-base); border-radius: 0 8px 8px 0; }
 .markdown-body :deep(hr) { border: none; border-top: 1px solid var(--border); margin: 18px 0; }
-.markdown-body :deep(.mermaid-rendered) { display: flex; justify-content: center; margin: 16px 0; padding: 16px; background: #fff; border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; }
+.markdown-body :deep(.mermaid-rendered) { display: flex; justify-content: center; margin: 16px 0; padding: 16px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; }
 .markdown-body :deep(.mermaid-rendered svg) { max-width: 100%; height: auto; }
 
 /* ── 历史分时弹窗(点击日K柱) ── */
 .hf-overlay { position: fixed; inset: 0; z-index: 900; background: rgba(15, 23, 42, 0.45);
   display: flex; align-items: center; justify-content: center; padding: 24px; }
 .hf-modal { width: min(860px, 100%); display: flex; flex-direction: column;
-  background: var(--bg-surface, #fff); border: 1px solid var(--border, #e2e8f0); border-radius: 12px;
+  background: var(--bg-surface, #fff); border: 1px solid var(--border, var(--border-light)); border-radius: 12px;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25); overflow: hidden; }
 .hf-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px;
-  border-bottom: 1px solid var(--border, #e2e8f0); }
+  border-bottom: 1px solid var(--border, var(--border-light)); }
 .hf-title { font-weight: 600; font-size: 14px; }
-.hf-date { color: var(--text-2, #64748b); font-size: 13px; }
+.hf-date { color: var(--text-2, var(--text-3)); font-size: 13px; }
 .hf-chg { font-size: 13px; font-weight: 600; }
-.hf-klt { font-size: 11px; color: #64748b; border: 1px solid var(--border, #cbd5e1); border-radius: 4px; padding: 1px 6px; }
+.hf-klt { font-size: 11px; color: var(--text-3); border: 1px solid var(--border, #cbd5e1); border-radius: 4px; padding: 1px 6px; }
 .hf-close { margin-left: auto; border: none; background: none; font-size: 20px; cursor: pointer;
-  color: #64748b; line-height: 1; padding: 0 2px; }
+  color: var(--text-3); line-height: 1; padding: 0 2px; }
 .hf-body { padding: 8px 10px 10px; }
 .hf-canvas { height: 400px; width: 100%; }
 .hf-loading { height: 400px; display: flex; align-items: center; justify-content: center; gap: 8px; }

@@ -341,7 +341,7 @@ onMounted(() => { loadStatus(); load() })
   font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 4px; flex-shrink: 0;
 }
 .rating-badge.buy  { background: rgba(225,29,42,0.12); color: #e11d2a; }
-.rating-badge.add  { background: rgba(245,158,11,0.14); color: #d97706; }
+.rating-badge.add  { background: rgba(245,158,11,0.14); color: var(--warning); }
 .rating-badge.hold { background: rgba(100,130,160,0.12); color: var(--text-2); }
 .rating-badge.sell { background: rgba(22,163,74,0.12); color: var(--success); }
 .rating-change { font-size: 11px; color: var(--text-3); flex-shrink: 0; }

@@ -143,7 +143,7 @@ const fenshiOption = computed(() => {
   return {
     backgroundColor: BG, animation: false,
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross' },
-      backgroundColor: '#fff', borderColor: GRID, textStyle: { color: '#1e293b', fontSize: 11 },
+      backgroundColor: '#101a2a', borderColor: GRID, textStyle: { color: '#eaf0fc', fontSize: 11 },
       formatter: ps => {
         const pp = ps.find(x => x.seriesName === '点位'); if (!pp || pp.value == null) return ''
         const ap = ps.find(x => x.seriesName === '均价')
@@ -227,9 +227,9 @@ const klineOption = computed(() => {
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }],
         lineStyle: { color: '#b6c2d6' }, crossStyle: { color: '#b6c2d6' },
         label: { backgroundColor: '#3d4a63', fontSize: 10 } },
-      backgroundColor: 'rgba(255,255,255,0.96)', borderColor: '#e8ecf3', borderWidth: 1,
+      backgroundColor: 'rgba(16,26,42,0.97)', borderColor: '#233249', borderWidth: 1,
       padding: [7, 10],
-      textStyle: { color: '#17233d', fontSize: 11 },
+      textStyle: { color: '#eaf0fc', fontSize: 11 },
       extraCssText: 'box-shadow: 0 4px 14px rgba(23,32,54,0.12); border-radius: 6px;',
       formatter: ps => {
         if (!ps?.length) return ''
@@ -267,13 +267,13 @@ const klineOption = computed(() => {
     dataZoom: [
       { type: 'inside', xAxisIndex: [0, 1], start: zoomStart.value, end: 100 },
       { type: 'slider', xAxisIndex: [0, 1], height: 15, bottom: 5, start: zoomStart.value, end: 100,
-        borderColor: '#e8ecf3', backgroundColor: 'transparent',
+        borderColor: '#233249', backgroundColor: 'transparent',
         fillerColor: 'rgba(37,99,235,0.07)',
         handleStyle: { color: '#fff', borderColor: '#9fb0cc' },
         moveHandleStyle: { color: '#c9d5e8' },
         dataBackground: { lineStyle: { color: '#dfe6f2' }, areaStyle: { color: 'rgba(37,99,235,0.05)' } },
         selectedDataBackground: { lineStyle: { color: '#2563eb' }, areaStyle: { color: 'rgba(37,99,235,0.10)' } },
-        textStyle: { color: '#74839f', fontSize: 9 },
+        textStyle: { color: '#95a6c0', fontSize: 9 },
         brushSelect: false },
     ],
     series,
@@ -292,7 +292,7 @@ const klineOption = computed(() => {
   width: min(960px, 100%); max-height: calc(100vh - 48px);
   display: flex; flex-direction: column;
   background: var(--bg-surface, #fff);
-  border: 1px solid var(--border, #e2e8f0);
+  border: 1px solid var(--border, var(--border-light));
   border-radius: 12px;
   box-shadow: 0 24px 64px rgba(15, 23, 42, 0.25);
   overflow: hidden;
@@ -301,38 +301,38 @@ const klineOption = computed(() => {
 .icm-head {
   display: flex; align-items: center; gap: 14px;
   padding: 14px 18px 10px;
-  border-bottom: 1px solid var(--border, #e2e8f0);
+  border-bottom: 1px solid var(--border, var(--border-light));
 }
 .icm-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.icm-name { font-size: 16px; font-weight: 700; color: var(--text-1, #1e293b); }
+.icm-name { font-size: 16px; font-weight: 700; color: var(--text-1, var(--text-1)); }
 .icm-code { font-size: 11px; color: var(--text-3, #94a3b8); text-transform: uppercase; }
 .icm-quote { display: flex; align-items: baseline; gap: 8px; }
 .icm-price { font-size: 18px; font-weight: 700; }
 .icm-chg, .icm-pct { font-size: 12.5px; font-weight: 600; }
-.icm-quote.up   { color: var(--up, #dc2626); }
-.icm-quote.down { color: var(--down, #16a34a); }
+.icm-quote.up   { color: var(--up, var(--danger)); }
+.icm-quote.down { color: var(--down, var(--success)); }
 .icm-close {
   margin-left: auto; flex-shrink: 0;
   width: 30px; height: 30px; line-height: 1;
-  border: 1px solid var(--border, #e2e8f0); border-radius: 8px;
-  background: transparent; color: var(--text-2, #64748b);
+  border: 1px solid var(--border, var(--border-light)); border-radius: 8px;
+  background: transparent; color: var(--text-2, var(--text-3));
   font-size: 18px; cursor: pointer; transition: all .15s;
 }
-.icm-close:hover { color: var(--text-1, #1e293b); border-color: var(--text-3, #94a3b8); }
+.icm-close:hover { color: var(--text-1, var(--text-1)); border-color: var(--text-3, #94a3b8); }
 
 .icm-tabs {
   display: flex; align-items: center; gap: 4px;
-  padding: 8px 18px; border-bottom: 1px solid var(--border, #e2e8f0);
+  padding: 8px 18px; border-bottom: 1px solid var(--border, var(--border-light));
   flex-wrap: wrap;
 }
 .icm-tab {
   padding: 4px 12px; font-size: 12.5px; border-radius: 6px;
   border: 1px solid transparent; background: transparent;
-  color: var(--text-2, #64748b); cursor: pointer; transition: all .15s;
+  color: var(--text-2, var(--text-3)); cursor: pointer; transition: all .15s;
 }
-.icm-tab:hover { color: var(--text-1, #1e293b); }
+.icm-tab:hover { color: var(--text-1, var(--text-1)); }
 .icm-tab.active {
-  color: var(--accent, #2563eb); font-weight: 600;
+  color: var(--accent, var(--accent)); font-weight: 600;
   background: var(--accent-bg, rgba(37, 99, 235, .08));
   border-color: var(--accent-border, rgba(37, 99, 235, .25));
 }

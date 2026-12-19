@@ -179,11 +179,11 @@ import axios from 'axios'
 import VChart from '../charts'
 
 // 浅色主题图表配色（与 TrendPredictionView 等页一致）
-const CAXIS = '#8a94a6', CGRID = '#eef1f5', CLINE = '#e8ecf3'
+const CAXIS = '#8a94a6', CGRID = '#eef1f5', CLINE = '#233249'
 const CUP = '#dc2626', CDOWN = '#16a34a'           // A股口径: 红涨绿跌
 const CACCENT = '#2563eb', CAMBER = '#d97706', CCYAN = '#0891b2'
-const TIP = { backgroundColor: '#fff', borderColor: CLINE,
-              textStyle: { color: '#17233d', fontSize: 11 } }
+const TIP = { backgroundColor: '#101a2a', borderColor: CLINE,
+              textStyle: { color: '#eaf0fc', fontSize: 11 } }
 
 const router = useRouter()
 const data = ref(null)
@@ -318,7 +318,7 @@ const chainTrendOption = computed(() => {
       trigger: 'axis', ...TIP,
       valueFormatter: v => (v == null ? '-' : (v >= 0 ? '+' : '') + Number(v).toFixed(1) + '%'),
     },
-    legend: { top: 0, right: 0, textStyle: { fontSize: 10, color: '#4a5872' },
+    legend: { top: 0, right: 0, textStyle: { fontSize: 10, color: '#b6c5dc' },
               itemWidth: 14, itemHeight: 8 },
     xAxis: {
       type: 'category', data: dates, boundaryGap: false,
@@ -360,7 +360,7 @@ const chainBarOption = computed(() => {
     },
     yAxis: {
       type: 'category', data: sorted.map(g => g.label).reverse(),
-      axisLabel: { fontSize: 11, color: '#4a5872' },
+      axisLabel: { fontSize: 11, color: '#b6c5dc' },
       axisLine: { show: false }, axisTick: { show: false },
     },
     series: [{

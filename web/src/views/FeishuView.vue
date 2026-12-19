@@ -1088,7 +1088,7 @@ onUnmounted(() => {
   border-left: 4px solid var(--warning);
   border-radius: var(--radius-md); padding: 12px 14px; margin-bottom: 14px;
 }
-.auth-issue.error { border-left-color: var(--danger, #dc2626); }
+.auth-issue.error { border-left-color: var(--danger, var(--danger)); }
 .ai-icon { font-size: 20px; line-height: 1.4; flex-shrink: 0; }
 .ai-body { flex: 1; min-width: 0; }
 .ai-title { font-size: 13.5px; font-weight: 700; color: var(--text-1); margin-bottom: 2px; }
@@ -1104,7 +1104,7 @@ onUnmounted(() => {
 .dh-title { font-size: 13.5px; font-weight: 700; color: var(--text-1); }
 .dh-verdict { font-size: 11.5px; padding: 2px 9px; border-radius: 20px; font-weight: 600; }
 .dh-verdict.ok { color: var(--success); background: rgba(22,163,74,.1); }
-.dh-verdict.fail { color: var(--danger, #dc2626); background: rgba(220,38,38,.1); }
+.dh-verdict.fail { color: var(--danger, var(--danger)); background: rgba(220,38,38,.1); }
 .dh-close {
   margin-left: auto; border: none; background: var(--bg-hover); color: var(--text-3);
   width: 22px; height: 22px; border-radius: 50%; cursor: pointer; font-size: 12px; padding: 0;
@@ -1118,7 +1118,7 @@ onUnmounted(() => {
   font-size: 12px; font-weight: 700; color: #fff;
 }
 .diag-step.ok .ds-mark { background: var(--success); }
-.diag-step.fail .ds-mark { background: var(--danger, #dc2626); }
+.diag-step.fail .ds-mark { background: var(--danger, var(--danger)); }
 .ds-content { flex: 1; min-width: 0; }
 .ds-name { font-size: 12.5px; font-weight: 600; color: var(--text-1); }
 .ds-msg { font-size: 12px; color: var(--text-2); line-height: 1.55; word-break: break-word; }
@@ -1354,7 +1354,7 @@ onUnmounted(() => {
   width: 16px; height: 16px; border-radius: 50%; cursor: pointer; font-size: 9px;
   line-height: 16px; padding: 0; flex-shrink: 0;
 }
-.fx:hover { background: var(--danger, #dc2626); color: #fff; }
+.fx:hover { background: var(--danger, var(--danger)); color: #fff; }
 .filter-count { margin-left: 6px; color: var(--text-3); }
 .filter-reset {
   border: none; background: none; cursor: pointer; font-size: 12px;

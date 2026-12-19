@@ -390,7 +390,7 @@ function peValueClass(pe) {
 // ── Color helper (A-share: up=red, down=green) ────────────────────────────────
 
 function changeToColor(pct) {
-  if (pct == null) return '#e2e8f0'
+  if (pct == null) return '#34465f'
   if (pct >= 5)  return '#b91c1c'
   if (pct >= 3)  return '#dc2626'
   if (pct >= 1)  return '#dc2626'
@@ -505,10 +505,10 @@ onMounted(() => {
 .summary-table .stock-row.row-selected { background: var(--accent-dim); }
 .summary-table .board-cell { color: var(--text-1); white-space: nowrap; }
 .summary-table .leader-cell { font-size: 11px; white-space: nowrap; }
-.pe-low { color: #16a34a; font-weight: 600; }
-.pe-mid { color: #2563eb; font-weight: 600; }
-.pe-high { color: #d97706; font-weight: 600; }
-.pe-very-high { color: #dc2626; font-weight: 600; }
+.pe-low { color: var(--success); font-weight: 600; }
+.pe-mid { color: var(--accent); font-weight: 600; }
+.pe-high { color: var(--warning); font-weight: 600; }
+.pe-very-high { color: var(--danger); font-weight: 600; }
 
 /* Stocks panel */
 .stocks-header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; }
@@ -526,10 +526,10 @@ onMounted(() => {
 .summary-tile { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; background: var(--bg-base); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .summary-label { font-size: 11px; color: var(--text-3); }
 .summary-value { font-size: 16px; font-weight: 700; font-family: var(--font-mono); color: var(--text-1); }
-.summary-value.pos { color: #dc2626; }
-.summary-value.neg { color: #16a34a; }
-.pos { color: #dc2626; }
-.neg { color: #16a34a; }
+.summary-value.pos { color: var(--danger); }
+.summary-value.neg { color: var(--success); }
+.pos { color: var(--danger); }
+.neg { color: var(--success); }
 
 .treemap-chart { height: 340px; }
 

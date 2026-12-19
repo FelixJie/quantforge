@@ -1059,9 +1059,9 @@ onUnmounted(() => {
 
 /* Risk badge */
 .strat-risk-badge { font-size: 10px; padding: 2px 7px; border-radius: 10px; font-weight: 500; }
-.strat-risk-badge.risk-low  { background: rgba(16,185,129,0.15); color: #16a34a; }
-.strat-risk-badge.risk-mid  { background: rgba(245,158,11,0.15); color: #d97706; }
-.strat-risk-badge.risk-high { background: rgba(239,68,68,0.15);  color: #dc2626; }
+.strat-risk-badge.risk-low  { background: rgba(16,185,129,0.15); color: var(--success); }
+.strat-risk-badge.risk-mid  { background: rgba(245,158,11,0.15); color: var(--warning); }
+.strat-risk-badge.risk-high { background: rgba(239,68,68,0.15);  color: var(--danger); }
 .strat-suitable-short { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .strat-card {
@@ -1224,8 +1224,8 @@ onUnmounted(() => {
 .stock-drawer-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .stock-drawer-name { font-size: 16px; font-weight: 700; color: var(--text-1); }
 .chg-badge { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 4px; }
-.chg-up { background: rgba(239,68,68,0.12); color: #dc2626; }
-.chg-down { background: rgba(34,197,94,0.12); color: #16a34a; }
+.chg-up { background: rgba(239,68,68,0.12); color: var(--danger); }
+.chg-down { background: rgba(34,197,94,0.12); color: var(--success); }
 
 .stock-drawer-body { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 20px; }
 

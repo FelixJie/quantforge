@@ -1130,7 +1130,7 @@ onUnmounted(() => {
 .fn-unit { font-size: 11px; font-weight: 500; color: var(--text-3); margin-left: 2px; }
 .fn-lbl { font-size: 12px; font-weight: 600; color: var(--text-2); }
 .fn-desc { font-size: 10px; color: var(--text-3); line-height: 1.4; }
-.fn-drop { position: absolute; bottom: 6px; left: 10px; font-size: 9.5px; color: #16a34a; font-family: var(--font-mono); }
+.fn-drop { position: absolute; bottom: 6px; left: 10px; font-size: 9.5px; color: var(--success); font-family: var(--font-mono); }
 .fn-arrow { display: flex; align-items: center; padding: 0 2px; font-size: 20px; color: var(--text-3); font-weight: 700; flex-shrink: 0; }
 
 @media (max-width: 768px) {
@@ -1140,21 +1140,21 @@ onUnmounted(() => {
 
 /* 超短量价说明横幅 */
 .ultra-banner { display: flex; align-items: flex-start; gap: 10px; background: rgba(220,38,38,0.06); border: 1px solid rgba(220,38,38,0.25); border-radius: var(--radius-lg); padding: 12px 16px; font-size: 12.5px; line-height: 1.6; color: var(--text-2); }
-.ultra-banner strong { color: #dc2626; margin-right: 4px; }
+.ultra-banner strong { color: var(--danger); margin-right: 4px; }
 .ultra-banner b { color: var(--text-1); }
 .ultra-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-3); flex-shrink: 0; margin-top: 5px; }
-.ultra-dot.live { background: #16a34a; box-shadow: 0 0 0 0 rgba(22,163,74,0.5); animation: ultra-pulse 1.6s infinite; }
+.ultra-dot.live { background: var(--success); box-shadow: 0 0 0 0 rgba(22,163,74,0.5); animation: ultra-pulse 1.6s infinite; }
 @keyframes ultra-pulse { 0% { box-shadow: 0 0 0 0 rgba(22,163,74,0.45); } 70% { box-shadow: 0 0 0 7px rgba(22,163,74,0); } 100% { box-shadow: 0 0 0 0 rgba(22,163,74,0); } }
 
 /* 试盘线说明横幅 */
 .probe-banner { display: flex; align-items: flex-start; gap: 10px; background: rgba(124,58,237,0.06); border: 1px solid rgba(124,58,237,0.25); border-radius: var(--radius-lg); padding: 12px 16px; font-size: 12.5px; line-height: 1.6; color: var(--text-2); }
 .probe-banner strong { color: #7c3aed; margin-right: 4px; }
-.probe-banner b { color: #dc2626; }
+.probe-banner b { color: var(--danger); }
 .probe-dot { width: 9px; height: 9px; border-radius: 50%; background: #7c3aed; flex-shrink: 0; margin-top: 5px; }
 /* 大跌抄底横幅：复用 probe-banner 结构，主色换成琥珀(超跌警示) */
 .dip-banner { background: rgba(217,119,6,0.06); border-color: rgba(217,119,6,0.28); }
-.dip-banner strong { color: #d97706; }
-.dip-banner .probe-dot { background: #d97706; }
+.dip-banner strong { color: var(--warning); }
+.dip-banner .probe-dot { background: var(--warning); }
 /* 低吸埋伏横幅：复用 probe-banner 结构，主色换成翠绿(蓄势待发) */
 .ambush-banner { background: rgba(5,150,105,0.06); border-color: rgba(5,150,105,0.3); }
 .ambush-banner strong { color: #059669; margin-right: 4px; }
@@ -1166,29 +1166,29 @@ onUnmounted(() => {
 .pe-note { font-size: 11px; color: var(--text-3); line-height: 1.5; }
 /* 入场点已到=绿(可进)、临近=蓝、今日试盘=紫、等待=灰、破位=红 */
 .probe-entry.pe-ready { background: rgba(22,163,74,0.1); border-color: rgba(22,163,74,0.4); }
-.probe-entry.pe-ready .pe-badge { color: #16a34a; }
+.probe-entry.pe-ready .pe-badge { color: var(--success); }
 .probe-entry.pe-near { background: rgba(37,99,235,0.08); border-color: rgba(37,99,235,0.35); }
-.probe-entry.pe-near .pe-badge { color: #2563eb; }
+.probe-entry.pe-near .pe-badge { color: var(--accent); }
 .probe-entry.pe-today { background: rgba(124,58,237,0.08); border-color: rgba(124,58,237,0.3); }
 .probe-entry.pe-today .pe-badge { color: #7c3aed; }
 .probe-entry.pe-watch .pe-badge { color: var(--text-2); }
 .probe-entry.pe-failed { background: rgba(239,68,68,0.08); border-color: rgba(239,68,68,0.35); }
-.probe-entry.pe-failed .pe-badge { color: #dc2626; }
+.probe-entry.pe-failed .pe-badge { color: var(--danger); }
 
 /* 今日无明确买点横幅 */
 .no-buy-banner { display: flex; align-items: flex-start; gap: 10px; background: rgba(245,158,11,0.08); border: 1px solid rgba(245,158,11,0.3); border-radius: var(--radius-lg); padding: 12px 16px; font-size: 12.5px; line-height: 1.6; color: var(--text-2); }
-.no-buy-banner svg { color: #d97706; flex-shrink: 0; margin-top: 2px; }
+.no-buy-banner svg { color: var(--warning); flex-shrink: 0; margin-top: 2px; }
 .no-buy-banner strong { color: #b45309; }
 
 /* 观察标的角标 + 卡片样式 */
-.observe-badge { font-size: 10px; font-weight: 700; color: #d97706; background: rgba(245,158,11,0.15); padding: 2px 7px; border-radius: 10px; white-space: nowrap; }
-.first-buy-badge { font-size: 10px; font-weight: 700; color: #2563eb; background: rgba(37,99,235,0.15); padding: 2px 7px; border-radius: 10px; white-space: nowrap; }
+.observe-badge { font-size: 10px; font-weight: 700; color: var(--warning); background: rgba(245,158,11,0.15); padding: 2px 7px; border-radius: 10px; white-space: nowrap; }
+.first-buy-badge { font-size: 10px; font-weight: 700; color: var(--accent); background: rgba(37,99,235,0.15); padding: 2px 7px; border-radius: 10px; white-space: nowrap; }
 .pick-card.is-observe { border-style: dashed; border-color: rgba(245,158,11,0.4); }
-.pick-card.is-observe:hover { border-color: #d97706; }
+.pick-card.is-observe:hover { border-color: var(--warning); }
 
 .h-slot { font-size: 10px; color: #7c3aed; background: rgba(124,58,237,0.1); padding: 1px 6px; border-radius: 8px; white-space: nowrap; }
-.h-strat { font-size: 10px; color: #0891b2; background: rgba(8,145,178,0.1); padding: 1px 6px; border-radius: 8px; white-space: nowrap; }
-.h-noteg { font-size: 10px; color: #d97706; background: rgba(245,158,11,0.12); padding: 1px 6px; border-radius: 8px; white-space: nowrap; }
+.h-strat { font-size: 10px; color: var(--cyan); background: rgba(8,145,178,0.1); padding: 1px 6px; border-radius: 8px; white-space: nowrap; }
+.h-noteg { font-size: 10px; color: var(--warning); background: rgba(245,158,11,0.12); padding: 1px 6px; border-radius: 8px; white-space: nowrap; }
 
 /* Buttons */
 .btn-history { display: flex; align-items: center; gap: 5px; padding: 6px 12px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-2); font-size: 12px; cursor: pointer; }
@@ -1221,7 +1221,7 @@ onUnmounted(() => {
 .summary-text { font-size: 13px; line-height: 1.6; }
 
 .op-strategy { display: flex; align-items: center; gap: 8px; background: rgba(245,158,11,0.08); border: 1px solid rgba(245,158,11,0.2); border-radius: var(--radius-md); padding: 8px 14px; }
-.op-label { font-size: 11px; font-weight: 700; color: #d97706; white-space: nowrap; }
+.op-label { font-size: 11px; font-weight: 700; color: var(--warning); white-space: nowrap; }
 .op-text { font-size: 12px; color: var(--text-1); }
 
 /* 该策略多周期胜率条 */
@@ -1268,9 +1268,9 @@ onUnmounted(() => {
 .card-tags { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .tag-sector { font-size: 10px; color: var(--text-3); background: var(--bg-hover); padding: 2px 6px; border-radius: 6px; }
 .tag-risk { font-size: 10px; padding: 2px 7px; border-radius: 10px; font-weight: 600; }
-.risk-低 .tag-risk.risk-低, .tag-risk.risk-低 { background: rgba(34,197,94,0.15); color: #16a34a; }
+.risk-低 .tag-risk.risk-低, .tag-risk.risk-低 { background: rgba(34,197,94,0.15); color: var(--success); }
 .risk-中 .tag-risk.risk-中, .tag-risk.risk-中 { background: rgba(245,158,11,0.15); color: #b45309; }
-.risk-高 .tag-risk.risk-高, .tag-risk.risk-高 { background: rgba(239,68,68,0.15); color: #dc2626; }
+.risk-高 .tag-risk.risk-高, .tag-risk.risk-高 { background: rgba(239,68,68,0.15); color: var(--danger); }
 
 .card-price { display: flex; align-items: center; gap: 8px; }
 .price-val { font-size: 18px; font-weight: 700; color: var(--text-1); }
@@ -1315,14 +1315,14 @@ onUnmounted(() => {
 .momo-chip { font-size: 10px; padding: 2px 8px; border-radius: 10px; font-weight: 600; border: 1px solid var(--border); color: var(--text-2); background: var(--bg-hover); }
 .momo-score { color: var(--amber); border-color: rgba(217,119,6,.35); background: rgba(217,119,6,.1); }
 /* 买卖状态：买=蓝、卖/减=金、持有=灰，与个股详情页 st-* 一致（红绿留给涨跌） */
-.momo-state-buy { color: #2563eb; border-color: rgba(37,99,235,.35); background: rgba(37,99,235,.1); }
+.momo-state-buy { color: var(--accent); border-color: rgba(37,99,235,.35); background: rgba(37,99,235,.1); }
 .momo-state-hold { color: var(--text-2); border-color: var(--border); background: var(--bg-hover); }
-.momo-state-reduce { color: #d97706; border-color: rgba(217,119,6,.35); background: rgba(217,119,6,.1); }
-.momo-state-sell { color: #d97706; border-color: rgba(217,119,6,.45); background: rgba(217,119,6,.14); }
+.momo-state-reduce { color: var(--warning); border-color: rgba(217,119,6,.35); background: rgba(217,119,6,.1); }
+.momo-state-sell { color: var(--warning); border-color: rgba(217,119,6,.45); background: rgba(217,119,6,.14); }
 .momo-dir, .momo-rr { color: var(--text-3); }
-.momo-stage { color: #0891b2; border-color: rgba(8,145,178,.35); background: rgba(8,145,178,.1); }
-.momo-cross { color: #16a34a; border-color: rgba(22,163,74,.4); background: rgba(22,163,74,.12); font-weight: 700; }
-.momo-fail { color: #dc2626; border-color: rgba(239,68,68,.45); background: rgba(239,68,68,.12); font-weight: 700; }
+.momo-stage { color: var(--cyan); border-color: rgba(8,145,178,.35); background: rgba(8,145,178,.1); }
+.momo-cross { color: var(--success); border-color: rgba(22,163,74,.4); background: rgba(22,163,74,.12); font-weight: 700; }
+.momo-fail { color: var(--danger); border-color: rgba(239,68,68,.45); background: rgba(239,68,68,.12); font-weight: 700; }
 .momo-name { color: #059669; border-color: rgba(5,150,105,.4); background: rgba(5,150,105,.1); font-weight: 700; }
 
 /* 四维动能：自身史 / 与价 / 大盘 / 反向，正多负空配色（红绿留给涨跌，多用蓝、空用金/红） */
@@ -1331,9 +1331,9 @@ onUnmounted(() => {
 .dim-chip { font-size: 10px; padding: 2px 7px; border-radius: 9px; border: 1px solid var(--border); color: var(--text-2); background: var(--bg-hover); display: inline-flex; align-items: center; gap: 3px; }
 .dim-chip b { font-weight: 700; }
 .dim-chip i { font-style: normal; opacity: .7; font-size: 9px; }
-.dim-good { color: #2563eb; border-color: rgba(37,99,235,.3); background: rgba(37,99,235,.08); }
-.dim-warn { color: #d97706; border-color: rgba(217,119,6,.32); background: rgba(217,119,6,.09); }
-.dim-bad { color: #dc2626; border-color: rgba(239,68,68,.38); background: rgba(239,68,68,.1); }
+.dim-good { color: var(--accent); border-color: rgba(37,99,235,.3); background: rgba(37,99,235,.08); }
+.dim-warn { color: var(--warning); border-color: rgba(217,119,6,.32); background: rgba(217,119,6,.09); }
+.dim-bad { color: var(--danger); border-color: rgba(239,68,68,.38); background: rgba(239,68,68,.1); }
 .dim-neutral { color: var(--text-3); }
 
 /* 资金四维:暗盘/明盘 流入流出(momentum/probe pick-card),红流入绿流出 */
@@ -1342,8 +1342,8 @@ onUnmounted(() => {
 .cf-title { font-size: 11px; font-weight: 700; color: var(--text-2); }
 .cf-tag { font-size: 9.5px; padding: 1px 6px; border-radius: 8px; background: var(--bg-hover); color: var(--text-3); }
 .cf-tag.cf-level { font-weight: 600; }
-.cfl-高 { color: #dc2626; background: rgba(239,68,68,.12); }
-.cfl-中 { color: #d97706; background: rgba(217,119,6,.12); }
+.cfl-高 { color: var(--danger); background: rgba(239,68,68,.12); }
+.cfl-中 { color: var(--warning); background: rgba(217,119,6,.12); }
 .cfl-低 { color: var(--text-3); background: var(--bg-hover); }
 .cf-msg { font-size: 11px; color: var(--text-2); line-height: 1.5; }
 .cf-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
@@ -1363,7 +1363,7 @@ onUnmounted(() => {
 .pl-val { font-size: 13px; font-weight: 700; }
 /* 目标=红(涨)、止损=绿(跌)，与卡片底部 target-up/down 及全站语义一致 */
 .pl-buy .pl-val { color: var(--accent); }
-.pl-warn .pl-val { color: #d97706; }
+.pl-warn .pl-val { color: var(--warning); }
 .pl-stop .pl-val { color: var(--down); }
 .pl-target .pl-val { color: var(--up); }
 
@@ -1409,11 +1409,11 @@ onUnmounted(() => {
 .pick-row { display: flex; align-items: center; gap: 14px; background: var(--bg-surface); border: 1px solid var(--border); border-left-width: 3px; border-radius: var(--radius-lg); padding: 10px 14px; transition: border-color 0.15s; }
 .pick-row:hover { border-color: var(--accent); }
 .pick-row.is-observe { border-style: dashed; border-color: rgba(245,158,11,0.4); }
-.pick-row.is-observe:hover { border-color: #d97706; }
+.pick-row.is-observe:hover { border-color: var(--warning); }
 /* 左缘色随风险档（低=绿/中=琥珀/高=红） */
-.pick-row.risk-低 { border-left-color: #16a34a; }
+.pick-row.risk-低 { border-left-color: var(--success); }
 .pick-row.risk-中 { border-left-color: rgba(245,158,11,0.55); }
-.pick-row.risk-高 { border-left-color: #dc2626; }
+.pick-row.risk-高 { border-left-color: var(--danger); }
 .pr-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .pr-name-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pr-code { font-size: 11px; color: var(--text-3); font-family: var(--font-mono); }
@@ -1425,17 +1425,17 @@ onUnmounted(() => {
 .pl-mini { font-size: 11px; font-family: var(--font-mono); font-weight: 600; padding: 2px 8px; border-radius: 8px; background: var(--bg-hover); white-space: nowrap; }
 /* 买=蓝 / 黄牌=琥珀 / 损=绿(跌) / 标=红(涨)，与卡片价阶语义一致 */
 .pl-mini.buy { color: var(--accent); }
-.pl-mini.warn { color: #d97706; }
+.pl-mini.warn { color: var(--warning); }
 .pl-mini.stop { color: var(--down); }
 .pl-mini.target { color: var(--up); }
 
 /* 入场状态行内徽标（列表视图，配色同卡片 pe-* 语义） */
 .pe-inline { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 10px; white-space: nowrap; }
-.pei-ready { color: #16a34a; background: rgba(22,163,74,0.12); }
-.pei-near { color: #2563eb; background: rgba(37,99,235,0.12); }
+.pei-ready { color: var(--success); background: rgba(22,163,74,0.12); }
+.pei-near { color: var(--accent); background: rgba(37,99,235,0.12); }
 .pei-today { color: #7c3aed; background: rgba(124,58,237,0.12); }
 .pei-watch { color: var(--text-2); background: var(--bg-hover); }
-.pei-failed { color: #dc2626; background: rgba(239,68,68,0.12); }
+.pei-failed { color: var(--danger); background: rgba(239,68,68,0.12); }
 
 /* ── 移动端适配 ─────────────────────────────────────────── */
 @media (max-width: 768px) {

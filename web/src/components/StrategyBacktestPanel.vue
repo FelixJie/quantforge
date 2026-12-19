@@ -357,7 +357,7 @@ onBeforeUnmount(stopPoll)
 @keyframes bt-spin { to { transform: rotate(360deg); } }
 .bt-bar { height: 6px; background: var(--bg-base); border-radius: 3px; margin-top: 6px; overflow: hidden; }
 .bt-bar-fill { height: 100%; background: var(--accent); border-radius: 3px; transition: width 0.5s ease; }
-.bt-error { margin-top: 8px; font-size: 12px; color: #dc2626; background: rgba(220,38,38,0.07); border: 1px solid rgba(220,38,38,0.25); border-radius: var(--radius-md); padding: 8px 12px; }
+.bt-error { margin-top: 8px; font-size: 12px; color: var(--danger); background: rgba(220,38,38,0.07); border: 1px solid rgba(220,38,38,0.25); border-radius: var(--radius-md); padding: 8px 12px; }
 
 .bt-chart { margin-top: 12px; }
 .bt-results { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
@@ -368,14 +368,14 @@ onBeforeUnmount(stopPoll)
 .bt-res-ret { font-family: var(--font-mono); font-weight: 700; }
 .bt-res-excess { font-size: 11px; color: var(--text-3); }
 .bt-res-del { border: none; background: transparent; color: var(--text-3); cursor: pointer; font-size: 11px; }
-.bt-res-del:hover { color: #dc2626; }
+.bt-res-del:hover { color: var(--danger); }
 
 .bt-stats { margin-top: 12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
 .bt-stat { background: var(--bg-base); border-radius: var(--radius-md); padding: 8px 10px; }
 .bt-stat-v { font-size: 16px; font-weight: 800; font-family: var(--font-mono); color: var(--text-1); line-height: 1.2; }
 .bt-stat-l { font-size: 10.5px; color: var(--text-3); margin-top: 2px; }
-.up { color: #dc2626; }
-.down { color: #16a34a; }
+.up { color: var(--danger); }
+.down { color: var(--success); }
 .bt-summary { margin-top: 8px; font-size: 11.5px; color: var(--text-3); line-height: 1.6; }
 
 .bt-trades-wrap { margin-top: 10px; }

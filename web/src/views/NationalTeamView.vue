@@ -730,7 +730,7 @@ onUnmounted(() => { clearTimeout(pollTimer); clearTimeout(flowTimer) })
 
 /* etf table extras */
 .nt-table tbody tr.row-open { background: var(--bg-hover); }
-.hj-badge { font-size: 10px; color: #dc2626; background: rgba(220,38,38,.08); border: 1px solid rgba(220,38,38,.25); border-radius: 4px; padding: 0 5px; margin-left: 5px; }
+.hj-badge { font-size: 10px; color: var(--danger); background: rgba(220,38,38,.08); border: 1px solid rgba(220,38,38,.25); border-radius: 4px; padding: 0 5px; margin-left: 5px; }
 .split-mark { font-size: 10px; color: var(--amber); border: 1px solid rgba(217,119,6,.3); border-radius: 4px; padding: 0 4px; margin-left: 4px; cursor: help; }
 .exp-arrow { color: var(--text-3); font-size: 11px; transition: transform .15s; }
 .exp-arrow.open { transform: rotate(180deg); color: var(--cyan); }

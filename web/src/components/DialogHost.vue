@@ -65,7 +65,7 @@ const { dialog, _accept, _dismiss } = useDialog()
   padding: 14px 20px;
   border-top: 1px solid var(--border);
 }
-.dlg-foot .btn-primary.danger { background: #dc2626; border-color: #dc2626; }
+.dlg-foot .btn-primary.danger { background: var(--danger); border-color: var(--danger); }
 .dlg-foot .btn-primary.danger:hover:not(:disabled) { background: #b91c1c; border-color: #b91c1c; }
 
 /* 淡入淡出 */

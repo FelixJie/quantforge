@@ -1051,8 +1051,8 @@ onUnmounted(() => { stopPoll() })
 .vd-sub { font-size: 12px; color: var(--text-3); margin-top: 4px; }
 .vd-hero { display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
 .vd-hero-val { font-size: 30px; font-weight: 800; font-family: var(--font-mono); line-height: 1; }
-.vd-good .vd-hero-val { color: #dc2626; }
-.vd-bad  .vd-hero-val { color: #16a34a; }
+.vd-good .vd-hero-val { color: var(--danger); }
+.vd-bad  .vd-hero-val { color: var(--success); }
 .vd-neutral .vd-hero-val { color: var(--text-1); }
 .vd-hero-lbl { font-size: 10px; color: var(--text-3); margin-top: 4px; }
 
@@ -1062,11 +1062,11 @@ onUnmounted(() => { stopPoll() })
 .kpi-val { font-size: 24px; font-weight: 800; font-family: var(--font-mono); line-height: 1.1; color: var(--text-1); }
 .kpi-lbl { font-size: 11px; color: var(--text-2); }
 .kpi-sub { font-size: 10px; color: var(--text-3); font-family: var(--font-mono); margin-top: 1px; }
-.kpi-val.up, .kpi-sub b.up { color: #dc2626; }
-.kpi-val.dn, .kpi-sub b.dn { color: #16a34a; }
-.kpi-val.wr-good { color: #dc2626; }
+.kpi-val.up, .kpi-sub b.up { color: var(--danger); }
+.kpi-val.dn, .kpi-sub b.dn { color: var(--success); }
+.kpi-val.wr-good { color: var(--danger); }
 .kpi-val.wr-mid  { color: #b45309; }
-.kpi-val.wr-bad  { color: #16a34a; }
+.kpi-val.wr-bad  { color: var(--success); }
 
 /* ── 概览：多窗口回测 ─────────────────────────────────────── */
 .bt-card { padding: 12px 14px; }
@@ -1081,11 +1081,11 @@ onUnmounted(() => { stopPoll() })
 .bt-metrics { display: flex; gap: 14px; }
 .bt-metric { display: flex; flex-direction: column; gap: 1px; }
 .bt-val { font-size: 20px; font-weight: 800; font-family: var(--font-mono); line-height: 1.1; color: var(--text-1); }
-.bt-val.up { color: #dc2626; }
-.bt-val.dn { color: #16a34a; }
-.bt-val.wr-good { color: #dc2626; }
+.bt-val.up { color: var(--danger); }
+.bt-val.dn { color: var(--success); }
+.bt-val.wr-good { color: var(--danger); }
 .bt-val.wr-mid  { color: #b45309; }
-.bt-val.wr-bad  { color: #16a34a; }
+.bt-val.wr-bad  { color: var(--success); }
 .bt-lbl { font-size: 10px; color: var(--text-2); }
 
 /* ── 概览：累计收益曲线 ───────────────────────────────────── */
@@ -1094,16 +1094,16 @@ onUnmounted(() => { stopPoll() })
 .cc-title { font-size: 12px; font-weight: 700; color: var(--text-1); }
 .cc-note { font-size: 10px; color: var(--text-3); flex: 1; }
 .cc-final { font-size: 16px; font-weight: 800; font-family: var(--font-mono); }
-.cc-final.up { color: #dc2626; }
-.cc-final.dn { color: #16a34a; }
+.cc-final.up { color: var(--danger); }
+.cc-final.dn { color: var(--success); }
 .cc-svg { width: 100%; height: 110px; display: block; }
 .cc-zero { stroke: var(--border); stroke-width: 0.4; stroke-dasharray: 1.5 1.5; vector-effect: non-scaling-stroke; }
 .cc-line { fill: none; stroke-width: 1.4; vector-effect: non-scaling-stroke; }
-.cc-line.line-up { stroke: #dc2626; }
-.cc-line.line-dn { stroke: #16a34a; }
+.cc-line.line-up { stroke: var(--danger); }
+.cc-line.line-dn { stroke: var(--success); }
 .cc-area { stroke: none; opacity: 0.10; }
-.cc-area.area-up { fill: #dc2626; }
-.cc-area.area-dn { fill: #16a34a; }
+.cc-area.area-up { fill: var(--danger); }
+.cc-area.area-dn { fill: var(--success); }
 .cc-axis { display: flex; justify-content: space-between; font-size: 10px; color: var(--text-3); font-family: var(--font-mono); margin-top: 4px; }
 
 /* ── 概览：持仓构成 ───────────────────────────────────────── */
@@ -1124,16 +1124,16 @@ onUnmounted(() => { stopPoll() })
 .ps-wr-lbl { font-size: 9px; color: var(--text-3); margin-top: 2px; letter-spacing: 0.04em; }
 .ps-stat { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-2); font-family: var(--font-mono); }
 .ps-line { white-space: nowrap; }
-.ps-up { color: #dc2626; font-weight: 600; }
-.ps-dn { color: #16a34a; font-weight: 600; }
-.ps-wr.wr-good .ps-wr-val { color: #dc2626; }
+.ps-up { color: var(--danger); font-weight: 600; }
+.ps-dn { color: var(--success); font-weight: 600; }
+.ps-wr.wr-good .ps-wr-val { color: var(--danger); }
 .ps-wr.wr-mid  .ps-wr-val { color: #b45309; }
-.ps-wr.wr-bad  .ps-wr-val { color: #16a34a; }
+.ps-wr.wr-bad  .ps-wr-val { color: var(--success); }
 
 /* 行内荐股类型徽标 */
 .ps-badge { font-size: 10px; padding: 2px 7px; border-radius: 8px; font-weight: 600; white-space: nowrap; }
-.ps-momentum { background: rgba(37,99,235,0.12); color: #2563eb; }
-.ps-pring { background: rgba(8,145,178,0.12); color: #0891b2; }
+.ps-momentum { background: rgba(37,99,235,0.12); color: var(--accent); }
+.ps-pring { background: rgba(8,145,178,0.12); color: var(--cyan); }
 
 .date-in  { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-1); padding: 4px 7px; font-size: 11px; }
 .date-sep { font-size: 11px; color: var(--text-3); }
@@ -1143,8 +1143,8 @@ onUnmounted(() => { stopPoll() })
 .force-cb { width: 12px; height: 12px; accent-color: var(--accent); cursor: pointer; }
 
 .vmsg { font-size: 12px; padding: 4px 10px; border-radius: 6px; }
-.vmsg.ok  { background: #14532d33; color: #16a34a; }
-.vmsg.err { background: #7f1d1d33; color: #dc2626; }
+.vmsg.ok  { background: #14532d33; color: var(--success); }
+.vmsg.err { background: #7f1d1d33; color: var(--danger); }
 
 .btn-verify { background: var(--accent); color: #fff; border: none; border-radius: var(--radius-sm); padding: 5px 13px; font-size: 11px; font-weight: 600; cursor: pointer; transition: opacity 0.15s; letter-spacing: 0.02em; }
 .btn-verify:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -1165,10 +1165,10 @@ onUnmounted(() => { stopPoll() })
 .fm-eq, .fm-op { font-size: 14px; font-weight: 600; color: var(--text-3); font-family: var(--font-mono); }
 .fm-divider { width: 1px; height: 28px; background: var(--border-light); margin: 0 6px; flex-shrink: 0; }
 .fm-pending .fm-val { color: #b45309; }
-.fm-profit .fm-val  { color: #dc2626; }
-.fm-loss .fm-val    { color: #16a34a; }
-.fm-hit .fm-val     { color: #dc2626; }
-.fm-stp .fm-val     { color: #16a34a; }
+.fm-profit .fm-val  { color: var(--danger); }
+.fm-loss .fm-val    { color: var(--success); }
+.fm-hit .fm-val     { color: var(--danger); }
+.fm-stp .fm-val     { color: var(--success); }
 .fm-accent .fm-val  { color: var(--accent); }
 
 /* Grouped breakdowns */
@@ -1185,11 +1185,11 @@ onUnmounted(() => { stopPoll() })
 .bd-n    { text-align: right; font-family: var(--font-mono); color: var(--text-3); }
 .bd-wr   { text-align: right; font-family: var(--font-mono); font-weight: 700; }
 .bd-avg  { text-align: right; font-family: var(--font-mono); }
-.bd-row .up { color: #dc2626; }
-.bd-row .dn { color: #16a34a; }
-.wr-good { color: #dc2626; }
+.bd-row .up { color: var(--danger); }
+.bd-row .dn { color: var(--success); }
+.wr-good { color: var(--danger); }
 .wr-mid  { color: #b45309; }
-.wr-bad  { color: #16a34a; }
+.wr-bad  { color: var(--success); }
 
 /* 维度分析：两列网格 */
 .analysis-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
@@ -1198,26 +1198,26 @@ onUnmounted(() => { stopPoll() })
 .rk-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
 .rk-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .rkc-val { font-size: 17px; font-weight: 800; font-family: var(--font-mono); color: var(--text-1); }
-.rkc-val.up { color: #dc2626; }
-.rkc-val.dn { color: #16a34a; }
+.rkc-val.up { color: var(--danger); }
+.rkc-val.dn { color: var(--success); }
 .rkc-lbl { font-size: 10px; color: var(--text-3); }
 
 /* 止盈止损有效性 */
 .eff-summary { display: flex; align-items: center; justify-content: center; gap: 18px; padding: 8px 0 12px; }
 .eff-col { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .eff-val { font-size: 22px; font-weight: 800; font-family: var(--font-mono); }
-.eff-val.up { color: #dc2626; }
-.eff-val.dn { color: #16a34a; }
+.eff-val.up { color: var(--danger); }
+.eff-val.dn { color: var(--success); }
 .eff-lbl { font-size: 10px; color: var(--text-3); }
 .eff-vs { font-size: 12px; color: var(--text-3); font-weight: 600; }
 .eff-rows { display: flex; flex-direction: column; gap: 6px; }
 .eff-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); flex-wrap: wrap; }
 .eff-tag { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 8px; white-space: nowrap; }
-.eff-tag.up { background: #ef444422; color: #dc2626; }
-.eff-tag.dn { background: #22c55e22; color: #16a34a; }
+.eff-tag.up { background: #ef444422; color: var(--danger); }
+.eff-tag.dn { background: #22c55e22; color: var(--success); }
 .eff-mid { flex: 1; }
-.eff-mid b.up { color: #dc2626; }
-.eff-mid b.dn { color: #16a34a; }
+.eff-mid b.up { color: var(--danger); }
+.eff-mid b.dn { color: var(--success); }
 .eff-extra { font-family: var(--font-mono); color: var(--text-3); font-size: 11px; white-space: nowrap; }
 .eff-hint { font-size: 10px; color: var(--text-3); margin-top: 2px; line-height: 1.4; }
 
@@ -1227,8 +1227,8 @@ onUnmounted(() => { stopPoll() })
 .hist-cnt { font-size: 10px; font-family: var(--font-mono); color: var(--text-2); height: 14px; }
 .hist-bar-wrap { flex: 1; width: 100%; display: flex; align-items: flex-end; justify-content: center; }
 .hist-bar { width: 70%; min-height: 2px; border-radius: 3px 3px 0 0; transition: height 0.3s ease; }
-.hist-bar.hb-up { background: #dc2626; }
-.hist-bar.hb-dn { background: #16a34a; }
+.hist-bar.hb-up { background: var(--danger); }
+.hist-bar.hb-dn { background: var(--success); }
 .hist-lbl { font-size: 9px; color: var(--text-3); font-family: var(--font-mono); margin-top: 4px; white-space: nowrap; }
 
 /* 最佳 / 最差排行 */
@@ -1239,8 +1239,8 @@ onUnmounted(() => { stopPoll() })
 .rk-name b { font-weight: 700; }
 .rk-date { font-size: 10px; color: var(--text-3); font-family: var(--font-mono); white-space: nowrap; }
 .rk-ret { font-size: 13px; font-weight: 700; font-family: var(--font-mono); min-width: 56px; text-align: right; }
-.rk-ret.up { color: #dc2626; }
-.rk-ret.dn { color: #16a34a; }
+.rk-ret.up { color: var(--danger); }
+.rk-ret.dn { color: var(--success); }
 
 /* Table card */
 .table-card { overflow: visible; padding: 0; }
@@ -1263,14 +1263,14 @@ onUnmounted(() => { stopPoll() })
 .td-stock b { font-weight: 700; }
 .td-code { font-size: 11px; color: var(--text-3); margin-left: 5px; font-family: var(--font-mono); }
 .td-mono { font-family: var(--font-mono); }
-.td-stop { color: #16a34a; font-family: var(--font-mono); white-space: nowrap; }
-.td-tgt  { color: #dc2626; font-family: var(--font-mono); white-space: nowrap; }
-.td-up { color: #dc2626; font-weight: 600; font-family: var(--font-mono); }
-.td-dn { color: #16a34a; font-weight: 600; font-family: var(--font-mono); }
+.td-stop { color: var(--success); font-family: var(--font-mono); white-space: nowrap; }
+.td-tgt  { color: var(--danger); font-family: var(--font-mono); white-space: nowrap; }
+.td-up { color: var(--danger); font-weight: 600; font-family: var(--font-mono); }
+.td-dn { color: var(--success); font-weight: 600; font-family: var(--font-mono); }
 .td-dim { color: var(--text-3); font-family: var(--font-mono); }
 .pct-sub { font-size: 10px; opacity: 0.75; font-family: var(--font-mono); margin-left: 2px; }
-.pct-profit { color: #dc2626; }
-.pct-loss   { color: #16a34a; }
+.pct-profit { color: var(--danger); }
+.pct-loss   { color: var(--success); }
 
 .entry-price { color: var(--cyan); font-family: var(--font-mono); font-weight: 600; }
 
@@ -1294,8 +1294,8 @@ onUnmounted(() => { stopPoll() })
 .search-clear:hover { color: var(--text-1); }
 
 .pct-chip { display: inline-block; font-size: 10px; padding: 1px 5px; border-radius: 4px; font-family: var(--font-mono); font-weight: 600; }
-.pct-chip.chip-up { background: #ef444422; color: #dc2626; }
-.pct-chip.chip-dn { background: #22c55e22; color: #16a34a; }
+.pct-chip.chip-up { background: #ef444422; color: var(--danger); }
+.pct-chip.chip-dn { background: #22c55e22; color: var(--success); }
 
 .conf-row { display: flex; align-items: center; gap: 6px; }
 .conf-bar { flex: 1; height: 4px; background: var(--border); border-radius: 2px; min-width: 40px; }
@@ -1303,15 +1303,15 @@ onUnmounted(() => { stopPoll() })
 .conf-num { font-size: 11px; color: var(--text-3); font-family: var(--font-mono); min-width: 20px; text-align: right; }
 
 .risk-badge { padding: 2px 7px; border-radius: 10px; font-size: 11px; font-weight: 600; }
-.r-低 { background: #14532d33; color: #16a34a; }
+.r-低 { background: #14532d33; color: var(--success); }
 .r-中 { background: #78350f33; color: #b45309; }
-.r-高 { background: #7f1d1d33; color: #dc2626; }
+.r-高 { background: #7f1d1d33; color: var(--danger); }
 
 .out-badge { padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; }
-.o-hit_target { background: #ef444422; color: #dc2626; }
-.o-positive   { background: #ef444418; color: #dc2626; }
-.o-hit_stop   { background: #22c55e22; color: #16a34a; }
-.o-negative   { background: #22c55e18; color: #16a34a; }
+.o-hit_target { background: #ef444422; color: var(--danger); }
+.o-positive   { background: #ef444418; color: var(--danger); }
+.o-hit_stop   { background: #22c55e22; color: var(--success); }
+.o-negative   { background: #22c55e18; color: var(--success); }
 .o-neutral    { background: var(--bg-elevated); color: var(--text-2); }
 .o-open       { background: var(--bg-elevated); color: var(--text-3); }
 

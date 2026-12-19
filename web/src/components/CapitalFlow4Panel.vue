@@ -162,7 +162,7 @@ watch(() => props.symbol, () => load(), { immediate: true })
 .cf4-title { font-size: 11px; color: var(--text-3); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
 .cf4-live { font-size: 10px; color: var(--danger, #ef4444); background: #ef444418; padding: 1px 7px; border-radius: 8px; font-weight: 600; }
 .cf4-sum { font-size: 11px; color: var(--text-2); flex: 1; min-width: 120px; }
-.cf4-warn { font-size: 10px; color: #d97706; background: #f59e0b22; padding: 1px 7px; border-radius: 8px; }
+.cf4-warn { font-size: 10px; color: var(--warning); background: #f59e0b22; padding: 1px 7px; border-radius: 8px; }
 .cf4-refresh { background: var(--bg-elevated); border: 1px solid var(--border); color: var(--text-3);
   border-radius: var(--radius-sm); width: 22px; height: 22px; cursor: pointer; font-size: 12px; line-height: 1; }
 .cf4-refresh:hover:not(:disabled) { color: var(--accent); border-color: var(--border-light); }

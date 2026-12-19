@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import datetime as _dt
 import os
+from zoneinfo import ZoneInfo
 
 from loguru import logger
 
@@ -28,6 +29,12 @@ from quantforge.quant.calendar import is_a_share_trading_day
 # cache_entries TTL:7 天
 _TTL = 7 * 86400
 _CATEGORY = "quant_pipeline"
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def _now_cn() -> _dt.datetime:
+    """调度、交易日期和状态时间统一使用上海时区。"""
+    return _dt.datetime.now(_SHANGHAI)
 
 STAGES = ["signals", "fusion", "register", "report", "done"]
 
@@ -102,7 +109,7 @@ def _new_status(date_str: str) -> dict:
     return {
         "date": date_str,
         "stage": "init",
-        "started_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        "started_at": _now_cn().isoformat(timespec="seconds"),
         "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
         "finished_at": None,
         "error": None,
@@ -199,7 +206,7 @@ async def run_once(date_str: str | None = None, force: bool = False) -> dict:
     Returns:
         最终 status dict。
     """
-    date_str = date_str or _dt.date.today().isoformat()
+    date_str = date_str or _now_cn().date().isoformat()
     # 手动 force 可用于补录/回放；普通调度和 API 调用不得在休市日生成信号。
     try:
         run_date = _dt.date.fromisoformat(date_str)
@@ -285,7 +292,7 @@ async def run_once(date_str: str | None = None, force: bool = False) -> dict:
 
 async def _startup_catchup() -> None:
     """启动补跑:若今天是工作日且已过收盘且当日未完成,立刻跑一遍。"""
-    now = _dt.datetime.now()
+    now = _now_cn()
     if not _is_weekday(now) or not _is_post_close(now):
         return
     today = now.date().isoformat()
@@ -317,7 +324,7 @@ async def run_forever() -> None:
                 logger.debug(f"quant.pipeline: next run at {target}, sleeping {sleep_s:.0f}s")
                 await asyncio.sleep(sleep_s)
             # 到点再校验工作日(防周末/节假日)
-            fire = _dt.datetime.now()
+            fire = _now_cn()
             if _is_weekday(fire):
                 await run_once(fire.date().isoformat())
             await asyncio.sleep(60)

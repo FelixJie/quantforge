@@ -20,3 +20,6 @@ Idempotency records are intentionally durable and currently have no automatic ex
 
 
 Application startup invokes `paper.recover_order_ledger()` before leader election or background task startup. The check runs off the event loop. If the event/idempotency ledger or current portfolio audit is inconsistent, startup raises a fatal error and no strategy workers are started; operators must investigate and reconcile rather than silently resume trading.
+
+
+The maintenance CLI is `python scripts/quant_db_maintenance.py backup /secure/path/cache.db`, `python scripts/quant_db_maintenance.py verify /secure/path/cache.db --sha256 <checksum>`, and (only while the service is stopped) `python scripts/quant_db_maintenance.py restore /secure/path/cache.db --sha256 <checksum> --offline-confirmed`. The default restore target is the configured live database path; use `--target` for a separate recovery copy first.

@@ -110,7 +110,7 @@ def _new_status(date_str: str) -> dict:
         "date": date_str,
         "stage": "init",
         "started_at": _now_cn().isoformat(timespec="seconds"),
-        "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        "updated_at": _now_cn().isoformat(timespec="seconds"),
         "finished_at": None,
         "error": None,
         "n_candidates": 0,
@@ -122,15 +122,15 @@ def _new_status(date_str: str) -> dict:
 def _touch(status: dict, stage: str) -> float:
     """标记进入某阶段,返回该阶段开始时间戳(用于算耗时)。"""
     status["stage"] = stage
-    status["updated_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+    status["updated_at"] = _now_cn().isoformat(timespec="seconds")
     if stage != "done":
         status["finished_at"] = None
-    return _dt.datetime.now().timestamp()
+    return _now_cn().timestamp()
 
 
 def _finish_stage(status: dict, stage: str, t0: float) -> None:
-    status["durations"][stage] = round(_dt.datetime.now().timestamp() - t0, 2)
-    status["updated_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+    status["durations"][stage] = round(_now_cn().timestamp() - t0, 2)
+    status["updated_at"] = _now_cn().isoformat(timespec="seconds")
 
 
 # ──────────────────────────── 调度时序 ────────────────────────────
@@ -273,7 +273,7 @@ async def run_once(date_str: str | None = None, force: bool = False) -> dict:
 
         # ── done ──
         _touch(status, "done")
-        status["finished_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+        status["finished_at"] = _now_cn().isoformat(timespec="seconds")
         _save_status(date_str, status)
         logger.info(f"quant.pipeline: done {date_str}, {len(ranked)} candidates, "
                     f"{n_registered} tracked")
@@ -282,7 +282,7 @@ async def run_once(date_str: str | None = None, force: bool = False) -> dict:
     except Exception as exc:  # noqa: BLE001
         status["stage"] = "error"
         status["error"] = f"{type(exc).__name__}: {exc}"
-        status["updated_at"] = _dt.datetime.now().isoformat(timespec="seconds")
+        status["updated_at"] = _now_cn().isoformat(timespec="seconds")
         _save_status(date_str, status)
         logger.exception(f"quant.pipeline: FAILED {date_str} at {status['stage']}: {exc}")
         return status

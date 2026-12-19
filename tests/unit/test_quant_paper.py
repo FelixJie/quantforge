@@ -420,7 +420,8 @@ def test_live_risk_halt_blocks_max_drawdown(monkeypatch):
     now = _dt.datetime(2026, 12, 19, 10, 0, 0)
     monkeypatch.setattr(L, "_now", lambda: now)
     monkeypatch.setattr(P, "load_snapshots", lambda: [
-        {"date": "2026-12-18", "equity": 1_200_000}
+        {"date": "2026-12-17", "equity": 1_200_000},
+        {"date": "2026-12-18", "equity": 1_000_000},
     ])
     state = {"initial_capital": 1_000_000, "cash": 1_000_000, "positions": {}}
     assert L._risk_halt_reason(state, {}) == "max_drawdown_limit:16.67%"
@@ -430,3 +431,20 @@ def test_live_risk_halt_requires_fresh_held_quotes():
     state = {"initial_capital": 1_000_000, "cash": 0,
              "positions": {"600519": {"volume": 100}}}
     assert L._risk_halt_reason(state, {}) == "missing_or_stale_held_quotes"
+
+
+
+def test_live_kill_switch_is_dynamic(monkeypatch):
+    monkeypatch.setenv("QF_QUANT_KILL_SWITCH", "1")
+    assert L._kill_switch_enabled() is True
+    monkeypatch.setenv("QF_QUANT_KILL_SWITCH", "0")
+    assert L._kill_switch_enabled() is False
+
+
+def test_live_daily_loss_without_history_is_not_assumed_for_old_portfolio(monkeypatch):
+    now = _dt.datetime(2026, 12, 19, 10, 0, 0)
+    monkeypatch.setattr(L, "_now", lambda: now)
+    monkeypatch.setattr(P, "load_snapshots", lambda: [])
+    state = {"initial_capital": 1_000_000, "cash": 900_000,
+             "started_at": "2026-01-01T09:00:00", "positions": {}}
+    assert L._risk_halt_reason(state, {}) is None

@@ -21,6 +21,7 @@ class _Store:
     def __init__(self):
         self.d: dict[str, object] = {}
         self.idempotency: dict[str, tuple[str, object]] = {}
+        self.events: list[dict] = []
         self.lock = threading.RLock()
     def get(self, key, ttl_seconds=None):
         return self.d.get(key)
@@ -37,7 +38,8 @@ class _Store:
             self.d = before
             return False
     def atomic_update_json(self, keys, updater, *, idempotency_key,
-                           request_hash, ttl_seconds, category):
+                           request_hash, ttl_seconds, category,
+                           event_type="transaction", event_payload=None):
         with self.lock:
             previous = self.idempotency.get(idempotency_key)
             if previous:
@@ -50,6 +52,12 @@ class _Store:
                 return {"status": "rejected", "result": None, "records": {}}
             self.d.update(updates)
             self.idempotency[idempotency_key] = (request_hash, result)
+            self.events.append({
+                "idempotency_key": idempotency_key,
+                "event_type": event_type,
+                "event_payload": event_payload or {},
+                "result_payload": result,
+            })
             return {"status": "applied", "result": result, "records": updates}
 
 @pytest.fixture(autouse=True)
@@ -863,3 +871,52 @@ def test_daily_snapshot_refuses_missing_holding_quote():
 
     assert P.maybe_daily_snapshot(state, {}) is None
     assert P.load_snapshots() == []
+
+
+def test_order_recovery_fails_closed_when_event_ledger_is_inconsistent():
+    P.init_portfolio(100_000)
+    store = P.db_cache
+    store.audit_quant_order_events = lambda: {
+        "ok": False, "event_count": 1, "missing_events": 1,
+        "orphan_events": 0, "mismatches": 0,
+        "legacy_unclassified": 0,
+    }
+
+    report = P.recover_order_ledger()
+    assert report["ok"] is False
+    assert report["recovery_mode"] == "verify_only"
+
+
+def test_order_execution_appends_durable_order_event():
+    state = P.init_portfolio(100_000)
+    trade = P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0},
+        volume=100, idempotency_key="journal-order-001",
+    )
+    store = P.db_cache
+
+    assert trade is not None
+    assert len(store.events) == 1
+    assert store.events[0]["event_type"] == "order"
+    assert store.events[0]["event_payload"]["side"] == "buy"
+    assert store.events[0]["event_payload"]["code"] == "600519"
+
+
+def test_order_recovery_reports_event_and_portfolio_consistency():
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0},
+        volume=100, idempotency_key="recovery-order-001",
+    )
+    store = P.db_cache
+    store.audit_quant_order_events = lambda: {
+        "ok": True, "event_count": len(store.events),
+        "legacy_unclassified": 0,
+    }
+
+    report = P.recover_order_ledger()
+    assert report["ok"] is True
+    assert report["recovery_mode"] == "verify_only"
+    assert report["portfolio_issues"] == []

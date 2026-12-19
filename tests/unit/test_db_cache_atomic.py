@@ -157,3 +157,22 @@ def test_atomic_update_json_can_read_multiple_keys_and_write_a_subset(monkeypatc
     assert result["status"] == "applied"
     assert db_cache.get("counter", 3600) == {"value": 5}
     assert db_cache.get("untouched", 3600) == {"keep": True}
+
+
+def test_order_event_audit_detects_request_or_result_tampering(monkeypatch, tmp_path):
+    _use_temp_db(monkeypatch, tmp_path)
+    digest = hashlib.sha256(b"audit-tamper").hexdigest()
+    db_cache.atomic_update_json(
+        ["counter"], _counter_update,
+        idempotency_key="audit-tamper", request_hash=digest,
+        ttl_seconds=3600, category="test", event_type="order",
+        event_payload={"side": "buy"},
+    )
+    db_cache._conn().execute(
+        "UPDATE quant_order_events SET result_payload='{}' "
+        "WHERE idempotency_key='audit-tamper'"
+    )
+
+    report = db_cache.audit_quant_order_events()
+    assert report["ok"] is False
+    assert report["mismatches"] == 1

@@ -26,6 +26,7 @@
 
 from __future__ import annotations
 
+import copy
 import datetime as _dt
 import math
 from typing import Any
@@ -157,7 +158,6 @@ def init_portfolio(capital: float = DEFAULT_CAPITAL, status: str = "running") ->
         "realized_pnl": 0.0,
         "updated_at": _now_cn().isoformat(timespec="seconds"),
     }
-    save_portfolio(state)
     # 组合与空流水必须同事务重置，避免重置中断后出现旧交易历史。
     from quantforge.data.storage import db_cache
     set_many = getattr(db_cache, "set_many", None)
@@ -313,6 +313,24 @@ def _apply_buy(
     }
 
 
+def _persist_execution(state: dict, trade: dict) -> bool:
+    """原子写入组合与流水，避免中断后出现单边成交记录。"""
+    from quantforge.data.storage import db_cache
+    state["updated_at"] = _now_cn().isoformat(timespec="seconds")
+    trades = load_trades()
+    trades.append(trade)
+    if len(trades) > _MAX_TRADES:
+        trades = trades[-_MAX_TRADES:]
+    set_many = getattr(db_cache, "set_many", None)
+    if not callable(set_many):
+        logger.error("paper: storage backend lacks atomic set_many; refusing execution")
+        return False
+    return bool(set_many([
+        (_PORTFOLIO_KEY, state, _TTL, _CATEGORY),
+        (_TRADES_KEY, trades, _TTL, _CATEGORY),
+    ]))
+
+
 def execute_buy(
     state: dict,
     code: str,
@@ -326,13 +344,18 @@ def execute_buy(
     max_pos_pct: float = DEFAULT_MAX_POS_PCT,
 ) -> dict | None:
     """市价买入(落库)。volume=None 则按风险等额 sizing。返回交易记录或 None。"""
+    before = copy.deepcopy(state)
     trade = _apply_buy(state, code, name, price, levels, sources, reason,
                       volume, risk_pct, max_pos_pct)
     if trade is None:
+        state.clear()
+        state.update(before)
         logger.debug(f"paper.buy {code}: skipped (sizing/cash/price)")
         return None
-    _append_trade(trade)
-    save_portfolio(state)
+    if not _persist_execution(state, trade):
+        state.clear()
+        state.update(before)
+        return None
     logger.info(f"paper.buy {code} {trade['volume']}@{price} reason={reason} cash={state['cash']:.0f}")
     return trade
 
@@ -375,25 +398,44 @@ def _apply_sell(
     if sell_vol <= 0 or (sell_vol % LOT and sell_vol != avail):
         return None
     t1_partial = sell_vol < want  # 因 T+1 截断为部分仓
-    # FIFO 从 date<today 的 lot 扣减
+    # FIFO 成本按真实 lot 计算；先完整验证可卖 lot，再开始修改状态。
+    eligible = [lot for lot in pos["lots"] if lot.get("date", "") < today]
+    if sum(int(lot.get("volume", 0) or 0) for lot in eligible) < sell_vol:
+        return None
+    if any(not _finite_positive(lot.get("price")) for lot in eligible):
+        logger.error(f"paper.sell {code}: invalid lot price; refusing mutation")
+        return None
     remaining = sell_vol
+    cost_basis = 0.0
     for lot in pos["lots"]:
         if remaining <= 0:
             break
         if lot.get("date", "") >= today:
-            continue  # 当日冻结
-        take = min(int(lot["volume"]), remaining)
-        lot["volume"] -= take
+            continue
+        lot_volume = int(lot["volume"])
+        take = min(lot_volume, remaining)
+        cost_basis += float(lot["price"]) * take
+        lot["volume"] = lot_volume - take
         remaining -= take
-    pos["lots"] = [l for l in pos["lots"] if int(l.get("volume", 0)) > 0]
+    if remaining:
+        return None
+    pos["lots"] = [lot for lot in pos["lots"] if int(lot.get("volume", 0)) > 0]
     turnover = price * sell_vol
     proceeds = turnover - _commission(turnover) - _stamp_duty(turnover)
-    realized = (price - pos["avg_price"]) * sell_vol
+    realized = turnover - cost_basis
     state["cash"] = round(state["cash"] + proceeds, 2)
     state["realized_pnl"] = round(state.get("realized_pnl", 0.0) + realized, 2)
     pos["volume"] -= sell_vol
     if pos["volume"] <= 0:
         del state["positions"][code]
+    else:
+        remaining_volume = sum(int(lot["volume"]) for lot in pos["lots"])
+        if remaining_volume != pos["volume"]:
+            logger.error(f"paper.sell {code}: post-sell lot reconciliation failed")
+            return None
+        remaining_cost = sum(float(lot["price"]) * int(lot["volume"]) for lot in pos["lots"])
+        pos["avg_price"] = round(remaining_cost / remaining_volume, 3)
+        pos["entry_date"] = min(lot["date"] for lot in pos["lots"])
     return {
         "ts": _now_cn().isoformat(timespec="seconds"),
         "date": today,
@@ -416,12 +458,17 @@ def execute_sell(
 
     T+1:只卖 date<today 的 lot;FIFO 扣减。当日买入的 lot 冻结不可卖。
     """
+    before = copy.deepcopy(state)
     trade = _apply_sell(state, code, price, reason, volume)
     if trade is None:
+        state.clear()
+        state.update(before)
         logger.debug(f"paper.sell {code}: skipped (no pos / T+1 frozen / price)")
         return None
-    _append_trade(trade)
-    save_portfolio(state)
+    if not _persist_execution(state, trade):
+        state.clear()
+        state.update(before)
+        return None
     logger.info(f"paper.sell {code} {trade['volume']}@{price} reason={reason} "
                 f"pnl={trade['realized_pnl']:.0f}"
                 f"{' [T+1 partial]' if trade.get('t1_partial') else ''}")

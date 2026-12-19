@@ -24,6 +24,15 @@ class _Store:
     def set(self, key, data, ttl_seconds=None, category=None):
         self.d[key] = data
         return True
+    def set_many(self, entries):
+        before = dict(self.d)
+        try:
+            for key, data, _ttl, _category in entries:
+                self.d[key] = data
+            return True
+        except Exception:
+            self.d = before
+            return False
 
 @pytest.fixture(autouse=True)
 def _patch_db(monkeypatch):
@@ -608,3 +617,44 @@ def test_live_opening_is_halted_when_portfolio_ledger_is_corrupt(monkeypatch):
     assert result["risk_halt"] == "ledger_integrity:600519:missing_lots"
     assert state["risk_halt"] == result["risk_halt"]
     assert saved == [True]
+
+
+def test_execution_atomic_persistence_failure_rolls_back_memory(monkeypatch):
+    state = P.init_portfolio(100_000)
+    before = repr(state)
+    monkeypatch.setattr(P.db_cache, "set_many", lambda _entries: False)
+    trade = P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=100,
+    )
+    assert trade is None
+    assert repr(state) == before
+    assert P.load_trades() == []
+
+
+def test_sell_atomic_persistence_failure_rolls_back_position(monkeypatch):
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=100,
+    )
+    _unfreeze(state, "600519")
+    before = repr(state)
+    monkeypatch.setattr(P.db_cache, "set_many", lambda _entries: False)
+    assert P.execute_sell(state, "600519", 11.0) is None
+    assert repr(state) == before
+
+
+def test_fifo_partial_sell_uses_lot_cost_and_updates_remaining_average():
+    state = P.init_portfolio(100_000)
+    levels = {"buy": 10.0, "stop": 9.0, "target": 12.0}
+    P.execute_buy(state, "600519", "贵州茅台", 10.0, levels, volume=100)
+    P.execute_buy(state, "600519", "贵州茅台", 12.0, levels, volume=100)
+    pos = state["positions"]["600519"]
+    pos["lots"][0]["date"] = "2000-01-01"
+    pos["lots"][1]["date"] = "2000-01-02"
+    trade = P.execute_sell(state, "600519", 13.0, volume=100)
+    assert trade is not None
+    assert trade["realized_pnl"] == pytest.approx(300.0)
+    assert state["positions"]["600519"]["avg_price"] == pytest.approx(12.0)
+    assert P.audit_portfolio(state) == []

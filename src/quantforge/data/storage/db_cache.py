@@ -126,6 +126,18 @@ CREATE TABLE IF NOT EXISTS cache_entries (
 CREATE INDEX IF NOT EXISTS idx_cache_category ON cache_entries(category);
 CREATE INDEX IF NOT EXISTS idx_cache_fetched  ON cache_entries(fetched_at);
 
+-- Durable idempotency ledger for virtual executions. Keys are never TTL-expired:
+-- retries after a process restart must not replay an already committed order.
+CREATE TABLE IF NOT EXISTS quant_order_idempotency (
+    idempotency_key TEXT PRIMARY KEY,
+    request_hash    TEXT NOT NULL,
+    result_payload  TEXT NOT NULL,
+    created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_quant_order_created
+    ON quant_order_idempotency(created_at);
+
+
 CREATE TABLE IF NOT EXISTS stock_meta (
     code        TEXT PRIMARY KEY,
     name        TEXT,
@@ -1008,6 +1020,104 @@ def get_stale(key: str) -> dict | None:
         return json.loads(row["payload"])
     except Exception:
         return None
+
+
+def atomic_update_json(
+    keys: list[str],
+    updater: Any,
+    *,
+    idempotency_key: str,
+    request_hash: str,
+    ttl_seconds: int,
+    category: str,
+) -> dict:
+    """Serialize a read-modify-write JSON transaction and deduplicate order retries.
+
+    SQLite BEGIN IMMEDIATE protects the complete read -> mutate -> write cycle
+    across threads and processes sharing the same local SQLite database file. The caller's
+    updater receives the latest committed JSON values and returns (updates, result).
+    A stable idempotency key plus request hash makes retries safe after timeouts
+    or process restarts.
+    """
+    if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+        raise ValueError("idempotency_key must be a non-empty string")
+    if len(idempotency_key) > 200:
+        raise ValueError("idempotency_key exceeds 200 characters")
+    if not isinstance(request_hash, str) or len(request_hash) != 64:
+        raise ValueError("request_hash must be a SHA-256 hex digest")
+    if not keys or len(set(keys)) != len(keys):
+        raise ValueError("keys must be a non-empty unique list")
+
+    with _write_lock:
+        conn = _conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = conn.execute(
+                "SELECT request_hash, result_payload FROM quant_order_idempotency "
+                "WHERE idempotency_key=?",
+                (idempotency_key,),
+            ).fetchone()
+            if existing:
+                conn.execute("COMMIT")
+                if existing["request_hash"] != request_hash:
+                    return {"status": "conflict", "result": None, "records": {}}
+                return {
+                    "status": "duplicate",
+                    "result": json.loads(existing["result_payload"]),
+                    "records": {},
+                }
+
+            current: dict[str, Any] = {}
+            for key in keys:
+                row = conn.execute(
+                    "SELECT payload FROM cache_entries WHERE key=?", (key,)
+                ).fetchone()
+                if row is None:
+                    current[key] = None
+                    continue
+                try:
+                    current[key] = json.loads(row["payload"])
+                except (TypeError, ValueError):
+                    raise ValueError(f"cached JSON for {key!r} is malformed")
+
+            updates, result = updater(current)
+            if result is None:
+                conn.execute("ROLLBACK")
+                return {"status": "rejected", "result": None, "records": {}}
+            if not isinstance(updates, dict) or set(updates) != set(keys):
+                raise ValueError("updater must return values for every transaction key")
+
+            fetched_at = _now_iso()
+            rows = [
+                (key, category, json.dumps(value, ensure_ascii=False, default=str),
+                 fetched_at, int(ttl_seconds))
+                for key, value in updates.items()
+            ]
+            conn.executemany(
+                """
+                INSERT INTO cache_entries(key, category, payload, fetched_at, ttl_seconds)
+                VALUES(?, ?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    category=excluded.category,
+                    payload=excluded.payload,
+                    fetched_at=excluded.fetched_at,
+                    ttl_seconds=excluded.ttl_seconds
+                """,
+                rows,
+            )
+            conn.execute(
+                "INSERT INTO quant_order_idempotency"
+                "(idempotency_key, request_hash, result_payload, created_at) "
+                "VALUES(?, ?, ?, ?)",
+                (idempotency_key, request_hash,
+                 json.dumps(result, ensure_ascii=False, default=str), fetched_at),
+            )
+            conn.execute("COMMIT")
+            return {"status": "applied", "result": result, "records": updates}
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
 
 
 def set_many(entries: list[tuple[str, Any, int, str]]) -> bool:

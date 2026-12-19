@@ -6,8 +6,14 @@ Each holding retains its individual buy lots. A partial sell consumes only T+1-a
 
 ## Read-only audit
 
-`paper.audit_portfolio(state)` checks cash validity, positive board-lot position sizes, lot/position volume reconciliation, lot dates and prices, and weighted-average cost consistency. It returns issue codes and never repairs or mutates state. Sell execution runs the audit first and fails closed if any ledger invariant is broken. Callers should block new entries and raise an operational alert when issues are found; automated repair is intentionally avoided because reconstructing a ledger from incomplete cache state can destroy evidence.
+`paper.audit_portfolio(state)` checks cash validity, positive board-lot position sizes, lot/position volume reconciliation, lot dates and prices, and weighted-average cost consistency. It returns issue codes and never repairs or mutates state. Order execution migrates legacy lot-less positions before auditing, then fails closed if any ledger invariant remains broken.
 
-## Recovery boundary
+## Transactional execution and idempotency
 
-The cache adapter now exposes `set_many`, which writes multiple cache keys in one SQLite transaction. Virtual buy/sell execution uses it to persist portfolio state and trade history atomically; failed writes roll the in-memory state back. Portfolio reset also clears trade history in the same transaction. This closes the previous two-key partial-write window. It does not yet provide multi-worker order idempotency: concurrent execution requests still need stable order IDs, unique constraints, and transactional conflict handling before any broker integration.
+`db_cache.atomic_update_json` wraps the complete read-modify-write cycle in SQLite `BEGIN IMMEDIATE` on the single-server local database. The latest portfolio and trade history are read only after the write lock is acquired, then updated together with a durable idempotency record in the same transaction. SQLite serializes writers across threads and processes sharing the same local database file; the unique idempotency key prevents a retried request from applying a second fill after a timeout or process restart.
+
+Every request carries a SHA-256 fingerprint. Reusing the same key with a different payload is rejected as a conflict. Successful duplicate retries return the original fill marked `_idempotent_replay`; callers must not emit a second execution notification for that marker. The live loop creates stable per-portfolio/per-trading-day/per-symbol keys, and a new portfolio reset receives a new portfolio ID.
+
+The live loop also rechecks maximum positions and total portfolio exposure inside the same SQLite transaction using the latest committed portfolio, closing the stale-read race between independent workers on the same server. It still depends on the quote snapshot supplied by the caller; quote freshness is validated upstream before the execution request.
+
+Idempotency records are intentionally durable and currently have no automatic expiry. This protects against very late retries but means the small idempotency table grows with executed orders; retention/archival can be added as a separately audited maintenance task. This is a virtual ledger guarantee, not a broker execution guarantee: a real broker adapter will additionally need broker-side client order IDs, reconciliation of uncertain acknowledgements, and durable outbox/inbox handling.

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import threading
 
 import pytest
 
@@ -19,6 +20,8 @@ from quantforge.quant import paper as P
 class _Store:
     def __init__(self):
         self.d: dict[str, object] = {}
+        self.idempotency: dict[str, tuple[str, object]] = {}
+        self.lock = threading.RLock()
     def get(self, key, ttl_seconds=None):
         return self.d.get(key)
     def set(self, key, data, ttl_seconds=None, category=None):
@@ -33,6 +36,21 @@ class _Store:
         except Exception:
             self.d = before
             return False
+    def atomic_update_json(self, keys, updater, *, idempotency_key,
+                           request_hash, ttl_seconds, category):
+        with self.lock:
+            previous = self.idempotency.get(idempotency_key)
+            if previous:
+                if previous[0] != request_hash:
+                    return {"status": "conflict", "result": None, "records": {}}
+                return {"status": "duplicate", "result": previous[1], "records": {}}
+            current = {key: self.d.get(key) for key in keys}
+            updates, result = updater(current)
+            if result is None:
+                return {"status": "rejected", "result": None, "records": {}}
+            self.d.update(updates)
+            self.idempotency[idempotency_key] = (request_hash, result)
+            return {"status": "applied", "result": result, "records": updates}
 
 @pytest.fixture(autouse=True)
 def _patch_db(monkeypatch):
@@ -50,6 +68,7 @@ def _unfreeze(state: dict, code: str) -> None:
     P._migrate_position(pos)
     for lot in pos["lots"]:
         lot["date"] = "2000-01-01"
+    P.save_portfolio(state)
 
 
 # ──────────────────────────── 费用 ────────────────────────────
@@ -274,6 +293,7 @@ def test_t1_partial_available_mixed_lots():
     P.execute_buy(s, "600519", "贵州茅台", 10.0, levels, volume=100)  # lot2 today
     # lot1 解冻 -> available=100,total=200
     s["positions"]["600519"]["lots"][0]["date"] = "2000-01-01"
+    P.save_portfolio(s)
     today = _dt.date.today().isoformat()
     assert P._available_volume(s["positions"]["600519"], today) == 100
     # 想卖 200,只能卖 100
@@ -571,6 +591,7 @@ def test_sell_fails_closed_on_corrupt_lot_without_mutation():
     pos = state["positions"]["600519"]
     pos["lots"][0]["price"] = float("nan")
     pos["lots"][0]["date"] = "2000-01-01"
+    P.save_portfolio(state)
     before_cash = state["cash"]
     before_volume = pos["volume"]
     before_lots = [dict(lot) for lot in pos["lots"]]
@@ -622,7 +643,7 @@ def test_live_opening_is_halted_when_portfolio_ledger_is_corrupt(monkeypatch):
 def test_execution_atomic_persistence_failure_rolls_back_memory(monkeypatch):
     state = P.init_portfolio(100_000)
     before = repr(state)
-    monkeypatch.setattr(P.db_cache, "set_many", lambda _entries: False)
+    monkeypatch.setattr(P.db_cache, "atomic_update_json", lambda *args, **kwargs: {"status": "rejected", "result": None, "records": {}})
     trade = P.execute_buy(
         state, "600519", "贵州茅台", 10.0,
         {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=100,
@@ -640,7 +661,7 @@ def test_sell_atomic_persistence_failure_rolls_back_position(monkeypatch):
     )
     _unfreeze(state, "600519")
     before = repr(state)
-    monkeypatch.setattr(P.db_cache, "set_many", lambda _entries: False)
+    monkeypatch.setattr(P.db_cache, "atomic_update_json", lambda *args, **kwargs: {"status": "rejected", "result": None, "records": {}})
     assert P.execute_sell(state, "600519", 11.0) is None
     assert repr(state) == before
 
@@ -653,8 +674,147 @@ def test_fifo_partial_sell_uses_lot_cost_and_updates_remaining_average():
     pos = state["positions"]["600519"]
     pos["lots"][0]["date"] = "2000-01-01"
     pos["lots"][1]["date"] = "2000-01-02"
+    P.save_portfolio(state)
     trade = P.execute_sell(state, "600519", 13.0, volume=100)
     assert trade is not None
     assert trade["realized_pnl"] == pytest.approx(300.0)
     assert state["positions"]["600519"]["avg_price"] == pytest.approx(12.0)
     assert P.audit_portfolio(state) == []
+
+
+def test_buy_with_same_idempotency_key_returns_original_fill_without_double_debit():
+    state = P.init_portfolio(100_000)
+    args = (
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0},
+    )
+    first = P.execute_buy(*args, volume=100, idempotency_key="order-buy-001")
+    cash_after_first = state["cash"]
+    second = P.execute_buy(*args, volume=100, idempotency_key="order-buy-001")
+
+    assert first is not None
+    assert second is not None and second["_idempotent_replay"] is True
+    assert state["positions"]["600519"]["volume"] == 100
+    assert state["cash"] == cash_after_first
+    assert len(P.load_trades()) == 1
+
+
+def test_reusing_idempotency_key_with_different_payload_is_rejected():
+    state = P.init_portfolio(100_000)
+    levels = {"buy": 10.0, "stop": 9.0, "target": 12.0}
+    first = P.execute_buy(
+        state, "600519", "贵州茅台", 10.0, levels,
+        volume=100, idempotency_key="order-conflict-001",
+    )
+    cash_after_first = state["cash"]
+    second = P.execute_buy(
+        state, "600519", "贵州茅台", 10.5, levels,
+        volume=100, idempotency_key="order-conflict-001",
+    )
+
+    assert first is not None
+    assert second is None
+    assert state["positions"]["600519"]["volume"] == 100
+    assert state["cash"] == cash_after_first
+    assert len(P.load_trades()) == 1
+
+
+def test_sell_retry_with_same_idempotency_key_does_not_sell_twice():
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=200,
+    )
+    _unfreeze(state, "600519")
+    first = P.execute_sell(
+        state, "600519", 11.0, volume=100, idempotency_key="order-sell-001",
+    )
+    cash_after_first = state["cash"]
+    second = P.execute_sell(
+        state, "600519", 11.0, volume=100, idempotency_key="order-sell-001",
+    )
+
+    assert first is not None
+    assert second is not None and second["_idempotent_replay"] is True
+    assert state["positions"]["600519"]["volume"] == 100
+    assert state["cash"] == cash_after_first
+    assert len(P.load_trades()) == 2
+
+
+def test_atomic_buy_rechecks_total_exposure_inside_transaction():
+    state = P.init_portfolio(100_000)
+    trade = P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0},
+        volume=100, max_total_pos_pct=0.005,
+        portfolio_prices={}, max_positions=10,
+        idempotency_key="exposure-cap-reject",
+    )
+    assert trade is None
+    assert state["positions"] == {}
+    assert P.load_trades() == []
+
+
+def test_atomic_buy_rechecks_max_positions_inside_transaction():
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=100,
+    )
+    trade = P.execute_buy(
+        state, "000001", "平安银行", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0},
+        volume=100, max_positions=1, idempotency_key="position-cap-reject",
+    )
+    assert trade is None
+    assert set(state["positions"]) == {"600519"}
+    assert len(P.load_trades()) == 1
+
+
+def test_atomic_execution_migrates_legacy_lots_before_audit():
+    state = P.init_portfolio(100_000)
+    state["positions"]["600519"] = {
+        "code": "600519", "name": "贵州茅台", "volume": 100,
+        "avg_price": 10.0, "entry_date": "2000-01-01",
+        "stop_price": 9.0, "target_price": 12.0,
+    }
+    P.save_portfolio(state)
+    trade = P.execute_sell(
+        state, "600519", 11.0, idempotency_key="legacy-position-sell",
+    )
+    assert trade is not None
+    assert "600519" not in state["positions"]
+    assert P.audit_portfolio(state) == []
+
+
+def test_risk_halt_blocks_new_buys_but_does_not_block_exit_orders():
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=100,
+    )
+    _unfreeze(state, "600519")
+    state["risk_halt"] = "daily_loss_limit"
+    P.save_portfolio(state)
+
+    blocked_buy = P.execute_buy(
+        state, "000001", "平安银行", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=100,
+        idempotency_key="risk-halt-new-entry",
+    )
+    allowed_sell = P.execute_sell(
+        state, "600519", 9.5, idempotency_key="risk-halt-exit",
+    )
+
+    assert blocked_buy is None
+    assert allowed_sell is not None
+    assert "600519" not in state["positions"]
+    assert "000001" not in state["positions"]
+
+
+def test_portfolio_reset_issues_new_idempotency_namespace():
+    first = P.init_portfolio(100_000)
+    second = P.init_portfolio(100_000)
+    assert first["portfolio_id"]
+    assert second["portfolio_id"]
+    assert first["portfolio_id"] != second["portfolio_id"]

@@ -228,8 +228,12 @@ def step_once(open_allowed: bool | None = None) -> dict:
         pos = state["positions"][code]
         reason = _check_sell(pos, prices[code])
         if reason:
-            tr = _paper.execute_sell(state, code, prices[code], reason=reason)
-            if tr:
+            trade_date = _now().date().isoformat()
+            tr = _paper.execute_sell(
+                state, code, prices[code], reason=reason,
+                idempotency_key=f"live:{state.get('portfolio_id') or state.get('started_at', 'legacy')}:{trade_date}:sell:{code}:{reason}",
+            )
+            if tr and not tr.get("_idempotent_replay"):
                 actions.append({"side": "sell", **tr})
             state = _paper.load_portfolio() or state  # reload after mutate
 
@@ -280,8 +284,11 @@ def step_once(open_allowed: bool | None = None) -> dict:
                 state, code, cand.get("name", ""), price,
                 levels=levels, sources=cand.get("sources") or [],
                 reason="breakout", risk_pct=RISK_PCT, max_pos_pct=MAX_POS_PCT,
+                idempotency_key=f"live:{state.get('portfolio_id') or state.get('started_at', 'legacy')}:{_now().date().isoformat()}:buy:{code}:breakout",
+                max_total_pos_pct=MAX_TOTAL_POS_PCT, portfolio_prices=prices,
+                max_positions=MAX_POSITIONS,
             )
-            if tr:
+            if tr and not tr.get("_idempotent_replay"):
                 actions.append({"side": "buy", **tr})
                 held_codes.add(code)
                 n_pos += 1

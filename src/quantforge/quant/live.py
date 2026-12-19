@@ -23,6 +23,7 @@ import os
 from loguru import logger
 
 from quantforge.data.storage import db_cache
+from quantforge.quant import calendar as _calendar
 from quantforge.quant import paper as _paper
 
 
@@ -94,7 +95,7 @@ def _now() -> _dt.datetime:
 def is_market_open(now: _dt.datetime | None = None) -> bool:
     """盘中:工作日 9:25-11:30 或 13:00-15:00。"""
     now = now or _now()
-    if now.weekday() >= 5:  # 周末
+    if not _calendar.is_a_share_trading_day(now.date()):
         return False
     t = now.time()
     return (_dt.time(9, 25) <= t <= _dt.time(11, 30)) or \

@@ -61,3 +61,34 @@ def test_pipeline_scheduler_fails_closed_if_calendar_never_finds_session(monkeyp
     monkeypatch.setattr(qp, "_is_weekday", lambda _day: False)
     with pytest.raises(RuntimeError, match="no trading session"):
         qp._next_run_time(_dt.datetime(2026, 10, 1, 16, 0))
+
+
+
+def test_live_market_window_normalizes_utc_to_shanghai():
+    utc_morning = _dt.datetime(
+        2026, 12, 18, 2, 0, tzinfo=_dt.timezone.utc
+    )
+    assert ql.is_market_open(utc_morning) is True
+
+
+def test_live_quote_freshness_normalizes_mixed_timezones():
+    now = _dt.datetime(2026, 12, 18, 10, 0)
+    quote = {
+        "600519": {
+            "price": 100.0,
+            "updated_at": "2026-12-18T02:00:00+00:00",
+        }
+    }
+    assert ql._fresh_quote_prices(quote, now) == {"600519": 100.0}
+
+
+def test_live_snapshot_skips_exchange_holiday(monkeypatch):
+    holiday = _dt.datetime(2026, 10, 1, 16, 0)
+    monkeypatch.setattr(ql, "_now", lambda: holiday)
+    monkeypatch.setattr(ql._paper, "load_portfolio", lambda: {
+        "status": "running", "positions": {}
+    })
+    called = []
+    monkeypatch.setattr(ql._paper, "maybe_daily_snapshot", lambda *_args: called.append(True))
+    ql._snapshot_if_due()
+    assert called == []

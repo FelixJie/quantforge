@@ -206,12 +206,17 @@ def test_order_event_audit_detects_event_payload_tampering(monkeypatch, tmp_path
 def test_backup_database_creates_verified_consistent_snapshot(monkeypatch, tmp_path):
     _use_temp_db(monkeypatch, tmp_path)
     db_cache.set("backup-key", {"value": 42}, 3600, "test")
-    digest = hashlib.sha256(b"backup-event").hexdigest()
+    event_payload = {"side": "buy", "code": "600519"}
+    digest = hashlib.sha256(
+        json.dumps(
+            event_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
     db_cache.atomic_update_json(
         ["backup-counter"], _counter_update,
         idempotency_key="backup-event", request_hash=digest,
         ttl_seconds=3600, category="test", event_type="order",
-        event_payload={"side": "buy", "code": "600519"},
+        event_payload=event_payload,
     )
 
     backup = tmp_path / "backup.db"

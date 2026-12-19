@@ -1084,8 +1084,12 @@ def atomic_update_json(
             if result is None:
                 conn.execute("ROLLBACK")
                 return {"status": "rejected", "result": None, "records": {}}
-            if not isinstance(updates, dict) or dict.fromkeys(updates) != dict.fromkeys(keys):
-                raise ValueError("updater must return values for every transaction key")
+            if (
+                not isinstance(updates, dict)
+                or not updates
+                or any(key not in keys for key in updates)
+            ):
+                raise ValueError("updater must return a non-empty subset of transaction keys")
 
             fetched_at = _now_iso()
             rows = [

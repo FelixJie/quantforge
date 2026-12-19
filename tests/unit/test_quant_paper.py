@@ -631,7 +631,13 @@ def test_live_opening_is_halted_when_portfolio_ledger_is_corrupt(monkeypatch):
     monkeypatch.setattr(L.db_cache, "quote_get_many", lambda _codes: {})
     monkeypatch.setattr(L._paper, "audit_portfolio", lambda _state: ["600519:missing_lots"])
     saved = []
-    monkeypatch.setattr(L._paper, "save_portfolio", lambda _state: saved.append(True))
+
+    def _save_fields(**fields):
+        state.update(fields)
+        saved.append(True)
+        return state
+
+    monkeypatch.setattr(L._paper, "update_portfolio_fields", _save_fields)
 
     result = L.step_once(open_allowed=True)
 
@@ -818,3 +824,42 @@ def test_portfolio_reset_issues_new_idempotency_namespace():
     assert first["portfolio_id"]
     assert second["portfolio_id"]
     assert first["portfolio_id"] != second["portfolio_id"]
+
+
+def test_update_portfolio_fields_merges_latest_state_without_losing_positions():
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=100,
+    )
+    updated = P.update_portfolio_fields(status="stopped")
+
+    assert updated is not None
+    assert updated["status"] == "stopped"
+    assert updated["positions"]["600519"]["volume"] == 100
+    assert updated["cash"] == state["cash"]
+
+
+def test_daily_snapshot_is_idempotent_under_repeated_calls():
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=100,
+    )
+    first = P.maybe_daily_snapshot(state, {"600519": 11.0})
+    second = P.maybe_daily_snapshot(state, {"600519": 11.0})
+
+    assert first is not None
+    assert second is None
+    assert len(P.load_snapshots()) == 1
+
+
+def test_daily_snapshot_refuses_missing_holding_quote():
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=100,
+    )
+
+    assert P.maybe_daily_snapshot(state, {}) is None
+    assert P.load_snapshots() == []

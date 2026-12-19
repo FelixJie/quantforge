@@ -103,6 +103,49 @@ def save_portfolio(state: dict) -> None:
     state["updated_at"] = _now_cn().isoformat(timespec="seconds")
     db_cache.set(_PORTFOLIO_KEY, state, _TTL, _CATEGORY)
 
+def update_portfolio_fields(**fields: Any) -> dict | None:
+    """在数据库事务内合并运行状态字段，避免旧快照覆盖刚成交的持仓。"""
+    allowed = {"status", "risk_halt"}
+    if not fields or not set(fields).issubset(allowed):
+        return None
+    if "status" in fields and fields["status"] not in {"running", "stopped"}:
+        return None
+    if "risk_halt" in fields and fields["risk_halt"] is not None:
+        if not isinstance(fields["risk_halt"], str) or not fields["risk_halt"]:
+            return None
+
+    from quantforge.data.storage import db_cache
+    key = f"portfolio-fields:{uuid.uuid4().hex}"
+    fingerprint = hashlib.sha256(
+        json.dumps(fields, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+    def mutate(current: dict) -> tuple[dict, dict | None]:
+        latest = current.get(_PORTFOLIO_KEY)
+        if not isinstance(latest, dict):
+            return {}, None
+        updated = copy.deepcopy(latest)
+        updated.update(fields)
+        updated["updated_at"] = _now_cn().isoformat(timespec="seconds")
+        return {_PORTFOLIO_KEY: updated}, {"updated_fields": sorted(fields)}
+
+    try:
+        outcome = db_cache.atomic_update_json(
+            [_PORTFOLIO_KEY], mutate,
+            idempotency_key=key, request_hash=fingerprint,
+            ttl_seconds=_TTL, category=_CATEGORY,
+        )
+    except Exception as exc:
+        logger.exception(f"paper.update_portfolio_fields failed: {exc}")
+        return None
+    if outcome.get("status") == "applied":
+        return outcome.get("records", {}).get(_PORTFOLIO_KEY)
+    if outcome.get("status") == "duplicate":
+        return db_cache.get(_PORTFOLIO_KEY, _TTL)
+    return None
+
+
+
 def load_trades() -> list[dict]:
     from quantforge.data.storage import db_cache
     return db_cache.get(_TRADES_KEY, _TTL) or []
@@ -720,16 +763,67 @@ def take_snapshot(state: dict, prices: dict[str, float]) -> dict:
     }
 
 def maybe_daily_snapshot(state: dict, prices: dict[str, float]) -> dict | None:
-    """每日一条快照(幂等:同日已存则跳过)。返回新快照或 None。"""
+    """并发安全的每日收盘快照；同一组合/交易日只允许一个进程写入。"""
+    from quantforge.data.storage import db_cache
+
     today = _today_cn()
-    snaps = load_snapshots()
-    if snaps and snaps[-1].get("date") == today:
+    portfolio_id = state.get("portfolio_id") or state.get("started_at") or "legacy"
+    idempotency_key = f"snapshot:{portfolio_id}:{today}"
+    request_hash = hashlib.sha256(
+        json.dumps({"portfolio_id": portfolio_id, "date": today},
+                   sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+    def mutate(current: dict) -> tuple[dict, dict | None]:
+        latest = current.get(_PORTFOLIO_KEY)
+        snapshots = current.get(_SNAPSHOTS_KEY) or []
+        if not isinstance(latest, dict) or not isinstance(snapshots, list):
+            return {}, None
+        positions = latest.get("positions")
+        if not isinstance(positions, dict):
+            return {}, None
+        for position in positions.values():
+            if isinstance(position, dict):
+                _migrate_position(position)
+        if audit_portfolio(latest):
+            logger.error("paper.snapshot: portfolio audit failed; refusing snapshot")
+            return {}, None
+        latest_id = latest.get("portfolio_id") or latest.get("started_at") or "legacy"
+        if latest_id != portfolio_id:
+            return {}, None
+        if any(item.get("date") == today for item in snapshots if isinstance(item, dict)):
+            return {
+                _SNAPSHOTS_KEY: snapshots,
+            }, {"skipped": True}
+        held_codes = set(latest.get("positions", {}))
+        if any(code not in prices or not _finite_positive(prices[code]) for code in held_codes):
+            logger.warning("paper.snapshot: missing/stale holding quote; refusing incomplete snapshot")
+            return {}, None
+        snap = take_snapshot(latest, prices)
+        updated = [*snapshots, snap]
+        if len(updated) > _MAX_SNAPSHOTS:
+            updated = updated[-_MAX_SNAPSHOTS:]
+        return {
+            _SNAPSHOTS_KEY: updated,
+        }, snap
+
+    try:
+        outcome = db_cache.atomic_update_json(
+            [_PORTFOLIO_KEY, _SNAPSHOTS_KEY], mutate,
+            idempotency_key=idempotency_key, request_hash=request_hash,
+            ttl_seconds=_SNAP_TTL, category=_CATEGORY,
+        )
+    except Exception as exc:
+        logger.exception(f"paper.snapshot: atomic write failed: {exc}")
         return None
-    snap = take_snapshot(state, prices)
-    snaps.append(snap)
-    if len(snaps) > _MAX_SNAPSHOTS:
-        snaps = snaps[-_MAX_SNAPSHOTS:]
-    _save_snapshots(snaps)
-    logger.info(f"paper.snapshot: {today} equity={snap['equity']:.0f} "
-                f"pnl%={snap['total_pnl_pct']} n_pos={snap['n_positions']}")
+    if outcome.get("status") != "applied":
+        return None
+    snap = outcome.get("result")
+    if not isinstance(snap, dict) or snap.get("skipped"):
+        return None
+    logger.info(
+        f"paper.snapshot: {today} equity={snap['equity']:.0f} "
+        f"pnl%={snap['total_pnl_pct']} n_pos={snap['n_positions']}"
+    )
     return snap
+

@@ -135,3 +135,25 @@ def test_atomic_update_json_rolls_back_cache_write_if_idempotency_insert_fails(
     assert db_cache._conn().execute(
         "SELECT COUNT(*) FROM quant_order_idempotency"
     ).fetchone()[0] == 0
+
+
+def test_atomic_update_json_can_read_multiple_keys_and_write_a_subset(monkeypatch, tmp_path):
+    _use_temp_db(monkeypatch, tmp_path)
+    db_cache.set("counter", {"value": 4}, 3600, "test")
+    db_cache.set("untouched", {"keep": True}, 3600, "test")
+
+    def update_one(current):
+        return {"counter": {"value": current["counter"]["value"] + 1}}, {"ok": True}
+
+    result = db_cache.atomic_update_json(
+        ["counter", "untouched"],
+        update_one,
+        idempotency_key="subset-write",
+        request_hash=hashlib.sha256(b"subset-write").hexdigest(),
+        ttl_seconds=3600,
+        category="test",
+    )
+
+    assert result["status"] == "applied"
+    assert db_cache.get("counter", 3600) == {"value": 5}
+    assert db_cache.get("untouched", 3600) == {"keep": True}

@@ -10,7 +10,7 @@ on:
       - "pyproject.toml"
       - ".github/workflows/quant-p0-tests.yml"
   push:
-    branches: [master]
+    branches: [master, "codex/**"]
     paths:
       - "src/quantforge/quant/live.py"
       - "src/quantforge/quant/paper.py"

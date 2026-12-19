@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import math
-from typing import Any, Callable
+from typing import Callable
 
 from loguru import logger
 

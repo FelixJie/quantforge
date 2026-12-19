@@ -236,7 +236,15 @@ async def list_strategies():
             })
 
     # 2. YAML strategies — unified view showing all 3 capabilities
+    implementations = {s["module_path"]: s for s in result if not s.get("error")}
     for m in registry.list_metadata():
+        params = m.get("execution_params", {})
+        if m.get("execution_class") == "bollinger_breakout":
+            aliases = {"period": "bb_period", "std_dev": "bb_std"}
+            params = {aliases.get(k, k): v for k, v in params.items()}
+        # Do not advertise a binding if the implementation would ignore its parameters.
+        target = implementations.get(m.get("execution_path"))
+        supported = target is not None and set(params).issubset(target["parameters"])
         result.append({
             "id":             f"YAML_{m['name'].upper()[:6]}",
             "name":           f"yaml_{m['name']}",
@@ -245,8 +253,8 @@ async def list_strategies():
             "class_name":     "",
             "module_path":    m.get("execution_path", ""),
             "description":    m["description"],
-            "parameters":     list(m.get("execution_params", {}).keys()),
-            "params_desc":    {k: str(v) for k, v in m.get("execution_params", {}).items()},
+            "parameters":     list(params),
+            "params_desc":    {k: str(v) for k, v in params.items()},
             "category":       m.get("category", ""),
             "category_label": "YAML自定义",
             "category_color": m.get("category_color", "#6366f1"),
@@ -258,10 +266,10 @@ async def list_strategies():
             # Capability flags — key info for UI
             "has_screener":    m["has_screener"],
             "has_yaml_signal": True,
-            "has_backtest":    m["has_execution"],
+            "has_backtest":    m["has_execution"] and supported,
             "execution_class": m.get("execution_class", ""),
             "execution_display": m.get("execution_display", ""),
-            "execution_params":  m.get("execution_params", {}),
+            "execution_params":  params,
             "yaml_name":       m["name"],
         })
 

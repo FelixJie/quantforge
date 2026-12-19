@@ -6,6 +6,7 @@ import { useAuthStore } from '../stores/auth'
 import { request, message, fmt, pct, tone, stamp } from './shared'
 import { fetchBoard } from './board'
 import Radar from './Radar.vue'
+import ResearchBrief from './ResearchBrief.vue'
 import Decision from './Decision.vue'
 import History from './History.vue'
 import Admin from './Admin.vue'
@@ -19,6 +20,7 @@ const nav=computed(()=>[
 ])
 const page=computed(()=>nav.value.find(n=>n[0]===route.query.page)||nav.value[0])
 const mode=computed(()=>page.value[0])
+const brief=ref()
 const board=ref(), error=ref(''), busy=ref(false)
 const dialog=ref(), modal=ref(''), modalError=ref(''), record=ref(), form=ref({}), saving=ref(false), toaster=ref(''), workspace=ref()
 const unread=computed(()=>board.value?.notices.filter(r=>!r.seen).length||0)
@@ -107,9 +109,10 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(clock);clearTimeout(dismiss)
         <div class="st-actions">
           <small v-if="board" :class="{warning:!board.worker}">{{board.worker?'扫描于 '+stamp(board.ts,false):'后台离线 · 按需读取'}}</small>
           <span class="st-time">北京 {{stamp(time).slice(5,10)}}　{{stamp(time,false)}}</span>
-          <button class="st-btn" title="刷新页面数据" aria-label="刷新页面数据" :disabled="busy" @click="reload"><RotateCw :size="15"/></button>
+          <button class="st-btn" title="刷新页面数据" aria-label="刷新页面数据" :disabled="busy" @click="reload(); brief?.refresh()"><RotateCw :size="15"/></button>
         </div>
       </div>
+      <ResearchBrief v-if="mode==='home'" ref="brief" />
       <p role="alert" class="st-panel warning" v-if="error">{{error}}　<button class="st-btn" @click="reload">重试</button></p>
       <p class="st-empty" v-else-if="!board">读取扫描结果…</p>
       <template v-else>

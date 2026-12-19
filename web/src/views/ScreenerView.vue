@@ -254,7 +254,7 @@
                 <span>{{ s.name }}</span><span class="sector-n">{{ s.count }}</span>
               </div>
             </div>
-            <!-- Inline stock table for custom mode -->
+            <router-link v-if="customSortedStocks.length" :to="backtestLink(customSortedStocks)" class="btn-ghost">逐股回测前 {{ Math.min(10, customSortedStocks.length) }} 只</router-link>
             <div class="table-card card">
               <div class="modal-table-wrap" style="max-height:600px">
                 <table class="data-table modal-table">
@@ -308,27 +308,28 @@
       <div class="summary-header">
         <div>
           <div class="strategy-title">汇总推荐</div>
-          <div class="strategy-subtitle">以股票为单位，聚合所有策略命中结果，命中策略越多信号越强</div>
+          <div class="strategy-subtitle">以股票为单位，聚合所有策略命中结果，按命中策略数排序，不代表收益概率</div>
         </div>
         <div class="summary-actions">
           <span v-if="summaryCacheInfo" class="text-3" style="font-size:11px">
             缓存 {{ summaryCacheInfo.age_minutes }}分钟前 · {{ summaryCacheInfo.strategy_count }}个策略
           </span>
           <span v-else class="text-3" style="font-size:11px">已运行 {{ Object.keys(stratResults).length }} 个策略</span>
-          <button class="btn-ghost btn-sm" @click="runAllStrategies(false)" :disabled="summaryLoading">
+          <button class="btn-ghost btn-sm" @click="loadSummary(false)" :disabled="!!summaryLoading">
             <span v-if="summaryLoading" class="spinner spinner-sm"></span>
-            {{ summaryLoading ? '运行中...' : '加载缓存' }}
+            加载缓存
           </button>
-          <button class="btn-primary btn-sm" @click="runAllStrategies(true)" :disabled="summaryLoading">
+          <button class="btn-primary btn-sm" @click="loadSummary(true)" :disabled="!!summaryLoading">
             <span v-if="summaryLoading" class="spinner spinner-sm"></span>
-            {{ summaryLoading ? '运行中...' : '重新运行全部' }}
+            重新运行全部
           </button>
         </div>
       </div>
 
+      <div v-if="summaryMessage" role="status" class="error-box">{{ summaryMessage }}</div>
       <div v-if="summaryLoading" class="card" style="padding:40px;display:flex;align-items:center;justify-content:center;gap:12px">
         <span class="spinner"></span>
-        <span class="text-2">正在运行所有策略并缓存结果，请稍候（约30-60秒）...</span>
+        <span class="text-2">{{ summaryLoading }}</span>
       </div>
 
       <div v-if="!summaryStocks.length && !summaryLoading" class="empty-state card">
@@ -344,6 +345,7 @@
       <div v-if="summaryStocks.length" class="table-card card">
         <div class="summary-stats">
           <span class="text-3" style="font-size:12px">共 {{ summaryStocks.length }} 只股票，涉及 {{ Object.keys(stratResults).length }} 个策略</span>
+          <router-link v-if="filteredSummaryStocks.length" :to="backtestLink(filteredSummaryStocks)" class="btn-ghost">逐股回测前 {{ Math.min(10, filteredSummaryStocks.length) }} 只</router-link>
           <div class="summary-search-wrap">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             <input class="modal-search" v-model="summaryQuery" placeholder="搜索代码/名称..." style="width:160px" />
@@ -508,13 +510,13 @@
             <div class="m-stat" v-if="modal.meta.run_time_ms"><span class="m-stat-l">耗时</span><span class="m-stat-v">{{ modal.meta.run_time_ms }}ms</span></div>
             <div class="m-stat"><span class="m-stat-l">因子</span><span class="m-stat-v m-fac">{{ (modal.meta.factors_used || []).join(' · ') }}</span></div>
             <router-link
-              v-if="modal.stocks.length"
-              :to="{ path: '/backtest', query: { symbols: modal.stocks.slice(0,10).map(s=>s.code).join(',') } }"
+              v-if="modalSortedStocks.length"
+              :to="backtestLink(modalSortedStocks, modal.stratKey)"
               class="btn-to-backtest"
               @click="closeModal"
             >
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6l1 9H8L9 3z"/><path d="M6.1 15a3 3 0 0 0 2.19 5h7.42a3 3 0 0 0 2.19-5L15 12H9L6.1 15z"/></svg>
-              批量回测（前{{ Math.min(modal.stocks.length,10) }}只）
+              批量回测（前{{ Math.min(modalSortedStocks.length,10) }}只）
             </router-link>
           </div>
 
@@ -656,7 +658,7 @@
             <!-- Quick actions -->
             <div class="drawer-actions">
               <router-link :to="{ path: '/stock/' + stockDetail.code }" class="btn-ghost" @click="stockDetail = null">看K线</router-link>
-              <router-link :to="{ path: '/backtest', query: { symbol: stockDetail.code } }" class="btn-primary" @click="stockDetail = null">去回测 ▶</router-link>
+              <router-link :to="{ path: '/backtest', query: { symbol: stockDetail.code, strategy: modal.open ? modal.stratKey : undefined } }" class="btn-primary" @click="stockDetail = null">去回测 ▶</router-link>
             </div>
           </div>
         </div>
@@ -669,13 +671,16 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import axios from 'axios'
+import { useRoute } from 'vue-router'
+import { aggregatePicks, backtestLink } from '../utils/research'
 
 // ── A tiny inline component used only in custom mode ──────────────────────────
 // (Avoids runtime-compiler dependency — all logic is in the parent template)
 // Stock detail is opened via openStockDetail()
 
 // ── State ─────────────────────────────────────────────────────────────────────
-const mode             = ref('strategy')
+const route = useRoute()
+const mode = ref('strategy')
 const factors          = ref([])
 const screeningStrategies = ref([])
 
@@ -706,7 +711,8 @@ const stockDetail = ref(null)
 
 // Summary mode
 const summaryQuery   = ref('')
-const summaryLoading = ref(false)
+const summaryLoading = ref('')
+const summaryMessage = ref('')
 const summaryCacheInfo = ref(null)  // {saved_at, age_minutes, strategy_count}
 
 // AI modal
@@ -797,24 +803,7 @@ const riskClass = (risk) => {
 }
 
 // Summary: aggregate all strategy results by stock code
-const summaryStocks = computed(() => {
-  const map = {}  // code → {stock data, strategies: [{key, id, color}]}
-  for (const [key, res] of Object.entries(stratResults.value)) {
-    const strat = screeningStrategies.value.find(s => s.key === key)
-    for (const stock of (res.stocks || [])) {
-      if (!map[stock.code]) {
-        map[stock.code] = { ...stock, strategies: [] }
-      }
-      map[stock.code].strategies.push({
-        key,
-        id: strat?.id || key,
-        name: strat?.display_name || key,
-        color: strat?.category_color || 'var(--accent)',
-      })
-    }
-  }
-  return Object.values(map).sort((a, b) => b.strategies.length - a.strategies.length)
-})
+const summaryStocks = computed(() => aggregatePicks(stratResults.value, screeningStrategies.value))
 
 const filteredSummaryStocks = computed(() => {
   const q = summaryQuery.value.trim().toLowerCase()
@@ -850,6 +839,9 @@ async function runStrategy(key) {
   error.value = ''
   try {
     const res = await axios.post(`/api/screener/run-strategy/${key}`)
+    if (res.data.error) throw new Error(res.data.error)
+    summaryCacheInfo.value = null
+    summaryMessage.value = ''
     stratResults.value = { ...stratResults.value, [key]: res.data }
     // Auto-open the modal after running
     openStocksModal(key)
@@ -920,6 +912,7 @@ async function runCustom() {
       max_market_cap: form.value.max_market_cap || null,
     }
     const res = await axios.post('/api/screener/run', payload)
+    if (res.data.error) throw new Error(res.data.error)
     customResult.value = res.data
   } catch (e) {
     customError.value = e.response?.data?.detail || e.message
@@ -927,36 +920,29 @@ async function runCustom() {
   customLoading.value = false
 }
 
-async function loadSummaryCache() {
-  summaryLoading.value = true
+async function loadSummary(force) {
+  if (summaryLoading.value) return
+  summaryLoading.value = force ? '正在运行全部策略…' : '正在读取缓存…'
+  summaryMessage.value = ''
   try {
-    const res = await axios.get('/api/screener/summary')
-    if (res.data.results && Object.keys(res.data.results).length > 0) {
-      // Merge cached results into stratResults
-      for (const [key, result] of Object.entries(res.data.results)) {
-        stratResults.value = { ...stratResults.value, [key]: result }
-      }
-      summaryCacheInfo.value = res.data.info
+    const { data } = force
+      ? await axios.post('/api/screener/summary/run?force=true')
+      : await axios.get('/api/screener/summary')
+    if (!force && !data.from_cache) {
+      summaryMessage.value = '近 24 小时暂无汇总缓存，可点击「重新运行全部」。'
+      return
     }
-  } catch {}
-  summaryLoading.value = false
-}
-
-async function runAllStrategies(force = false) {
-  summaryLoading.value = true
-  error.value = ''
-  try {
-    const res = await axios.post(`/api/screener/summary/run?force=${force}`)
-    if (res.data.results) {
-      for (const [key, result] of Object.entries(res.data.results)) {
-        stratResults.value = { ...stratResults.value, [key]: result }
-      }
-      summaryCacheInfo.value = res.data.info
-    }
+    const entries = Object.entries(data.results || {})
+    const valid = entries.filter(([, result]) => !result.error)
+    const failed = Object.keys(data.errors || {}).length + entries.length - valid.length
+    if (failed) summaryMessage.value = failed + ' 个策略未成功，汇总仅包含有效结果。'
+    stratResults.value = Object.fromEntries(valid)
+    summaryCacheInfo.value = data.info
   } catch (e) {
-    error.value = e.response?.data?.detail || e.message
+    summaryMessage.value = e.response?.data?.detail || '汇总读取失败，请稍后重试。'
+  } finally {
+    summaryLoading.value = ''
   }
-  summaryLoading.value = false
 }
 
 async function generateAI() {
@@ -1009,12 +995,16 @@ function onKeydown(e) {
   }
 }
 
+watch(() => route.query.tab, tab => {
+  mode.value = tab === 'summary' ? 'summary' : 'strategy'
+}, { immediate: true })
+
 // Auto-load cache when switching to summary tab
 watch(mode, (m) => {
   if (m === 'summary' && !summaryStocks.value.length && !summaryLoading.value) {
-    loadSummaryCache()
+    loadSummary(false)
   }
-})
+}, { immediate: true })
 
 onMounted(async () => {
   try { const r = await axios.get('/api/screener/factors'); factors.value = r.data } catch {}
@@ -1255,7 +1245,7 @@ onUnmounted(() => {
 /* ── Summary mode ── */
 .summary-mode { display: flex; flex-direction: column; gap: 16px; }
 .summary-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.summary-actions { display: flex; align-items: center; gap: 10px; }
+.summary-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .btn-sm { padding: 5px 12px; font-size: 12px; }
 
 .summary-stats { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--border); flex-wrap: wrap; gap: 8px; }

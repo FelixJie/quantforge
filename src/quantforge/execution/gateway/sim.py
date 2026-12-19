@@ -12,7 +12,6 @@ from loguru import logger
 
 from quantforge.core.constants import Direction, EventType, OrderStatus
 from quantforge.core.datatypes import (
-    AccountData,
     BarData,
     Event,
     OrderData,
@@ -96,6 +95,14 @@ class SimGateway(Gateway):
         for order in filled:
             self._pending_orders.remove(order)
 
+        # Mark open lots on every bar, including days without an execution.
+        for ctx in self._contexts.values():
+            pos = ctx.get_position(bar.symbol)
+            if pos and pos.volume:
+                pos.unrealized_pnl = (bar.close - pos.avg_price) * pos.volume
+                ctx.update_position(pos)
+                self._mark_account(ctx)
+
     async def _try_fill(self, order: OrderData, bar: BarData) -> None:
         """Attempt to fill an order using bar's open price + slippage."""
         ctx = self._contexts.get(order.strategy_name)
@@ -108,19 +115,14 @@ class SimGateway(Gateway):
         else:
             fill_price = bar.open * (1 - self._slippage_pct)
 
-        # T+1 check: cannot sell shares bought today
-        if order.direction == Direction.SHORT and self._t_plus_1:
+        # Cash equities: never sell absent shares, even if T+1 is disabled.
+        if order.direction == Direction.SHORT:
             pos = ctx.get_position(order.symbol)
-            if pos:
-                available = pos.volume - pos.frozen
-                if order.volume > available:
-                    order.status = OrderStatus.REJECTED
-                    logger.warning(
-                        f"T+1 rejection: {order.symbol} sell {order.volume} "
-                        f"but only {available} available (frozen={pos.frozen})"
-                    )
-                    await self._publish_order(order)
-                    return
+            available = pos.volume - pos.frozen if pos else 0
+            if order.volume > available:
+                order.status = OrderStatus.REJECTED
+                await self._publish_order(order)
+                return
 
         # Calculate costs
         turnover = fill_price * order.volume
@@ -202,6 +204,7 @@ class SimGateway(Gateway):
                 pos.volume = 0
                 pos.avg_price = 0
                 pos.frozen = 0
+                pos.unrealized_pnl = 0
 
         # Update unrealized P&L
         if pos.volume > 0:
@@ -213,31 +216,20 @@ class SimGateway(Gateway):
         """Update account balance after a trade."""
         account = ctx.get_account()
 
-        if trade.direction == Direction.LONG:
-            cost = trade.price * trade.volume + trade.commission
-            account.available -= cost
-            account.frozen += trade.price * trade.volume
-        else:
-            proceeds = trade.price * trade.volume - trade.commission
-            account.available += proceeds
-            # Unfreeze the position value that was sold
-            account.frozen -= trade.price * trade.volume
-            if account.frozen < 0:
-                account.frozen = 0
+        turnover = trade.price * trade.volume
+        account.available += (-turnover if trade.direction == Direction.LONG else turnover) - trade.commission
+        ctx.update_account(account)
+        self._mark_account(ctx)
 
-        account.realized_pnl += (
-            (trade.price - ctx.get_position(trade.symbol).avg_price) * trade.volume
-            if trade.direction == Direction.SHORT
-            else 0
-        )
-
-        # Update total balance = available + frozen + unrealized
-        total_unrealized = sum(
-            p.unrealized_pnl for p in ctx.get_all_positions()
-        )
-        account.unrealized_pnl = total_unrealized
-        account.balance = account.available + account.frozen + total_unrealized
-
+    @staticmethod
+    def _mark_account(ctx: StrategyContext) -> None:
+        # Rebuild cost basis from remaining shares. Sale proceeds already include P&L.
+        positions = ctx.get_all_positions()
+        account = ctx.get_account()
+        account.frozen = sum(p.avg_price * p.volume for p in positions)
+        account.realized_pnl = sum(p.realized_pnl for p in positions)
+        account.unrealized_pnl = sum(p.unrealized_pnl for p in positions)
+        account.balance = account.available + account.frozen + account.unrealized_pnl
         ctx.update_account(account)
 
     def _unfreeze_positions(self, new_date) -> None:

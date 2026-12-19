@@ -46,7 +46,7 @@ def score_universe(
     # Build effective weights (skip zero-weight factors)
     weights = {}
     for name, meta in FACTOR_REGISTRY.items():
-        w = (factor_weights or {}).get(name, meta["default_weight"])
+        w = factor_weights.get(name, 0) if factor_weights else meta["default_weight"]
         if w and w > 0:
             weights[name] = w
 

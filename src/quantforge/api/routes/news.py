@@ -17,9 +17,10 @@ import json
 import re
 import time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from loguru import logger
 from pydantic import BaseModel
 
@@ -384,7 +385,7 @@ def _augment_stocks(stocks: list[dict], text: str, cap: int = 6) -> list[dict]:
 
 
 def _fetch_cls_telegraph(category: str = "", count: int = 40,
-                         last_time: str | int = "") -> list[dict]:
+                         last_time: str | int = "") -> list[dict] | None:
     """财联社电报。category='' 全部 / 'red' 重点；last_time 用于翻页(上一页末条 ctime)。"""
     params = {
         **_CLS_BASE,
@@ -400,7 +401,7 @@ def _fetch_cls_telegraph(category: str = "", count: int = 40,
         roll = (r.json().get("data") or {}).get("roll_data") or []
     except Exception as e:
         logger.warning(f"财联社电报获取失败: {e}")
-        return []
+        return None
 
     result = []
     for it in roll:
@@ -411,6 +412,8 @@ def _fetch_cls_telegraph(category: str = "", count: int = 40,
         date_str, time_str = _ts_to_datetime(it.get("ctime", 0))
         level = str(it.get("level") or "C")
         is_red = level in ("A", "B")  # A/B 为财联社标红重点
+        if category == "red" and not is_red:
+            continue
         stocks = []
         for s in (it.get("stock_list") or []):
             sid = str(s.get("StockID") or "")
@@ -576,7 +579,7 @@ def _parse_time(time_str: str) -> tuple[str, str]:
 def _ts_to_datetime(ts) -> tuple[str, str]:
     """Convert Unix timestamp (int or str) to (date, time) strings."""
     try:
-        dt = _dt.datetime.fromtimestamp(int(ts))
+        dt = _dt.datetime.fromtimestamp(int(ts), ZoneInfo("Asia/Shanghai"))
         return dt.strftime("%Y-%m-%d"), dt.strftime("%H:%M")
     except Exception:
         return "", ""
@@ -909,13 +912,18 @@ async def get_cls_telegraph(
             return cached
 
     items = await asyncio.to_thread(_fetch_cls_telegraph, cat, count, last_time)
+    if items is None:
+        stale = _load_stale(ck) if not last_time else None
+        if stale:
+            return {**stale, "stale": True}
+        raise HTTPException(status_code=503, detail="财联社电报源暂不可用")
 
     result = {
         "items": items,
         "total": len(items),
         "sentiment": _build_sentiment(items),
         "next_cursor": items[-1]["ctime"] if items else "",
-        "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        "updated_at": _dt.datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds"),
     }
 
     if items and not last_time:
@@ -923,7 +931,7 @@ async def get_cls_telegraph(
     elif not items and not last_time:
         stale = _load_stale(ck)
         if stale:
-            return stale
+            return {**stale, "stale": True}
 
     return result
 
@@ -948,7 +956,7 @@ async def search_cls_telegraph(
         "keyword": kw,
         "page": page,
         "has_more": len(items) >= rn,
-        "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        "updated_at": _dt.datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds"),
     }
     if items:
         _save_cache(ck, result)
@@ -970,10 +978,10 @@ async def summarize_cls_telegraph(count: int = Query(50, le=60)):
     if not items:
         stale = _load_stale(ck)
         if stale:
-            return stale
+            return {**stale, "stale": True}
         return {"summary": None, "themes": [], "hot_stocks": [], "count": 0,
                 "sentiment": _build_sentiment([]),
-                "updated_at": _dt.datetime.now().isoformat(timespec="seconds")}
+                "updated_at": _dt.datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")}
 
     # 热点主题(关注主题出现频次) + 高频个股
     from collections import Counter
@@ -1006,7 +1014,7 @@ async def summarize_cls_telegraph(count: int = Query(50, le=60)):
         "hot_stocks": hot_stocks,
         "sentiment": _build_sentiment(items),
         "count": len(items),
-        "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        "updated_at": _dt.datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds"),
     }
     _save_cache(ck, result)
     return result

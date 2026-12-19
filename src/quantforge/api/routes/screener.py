@@ -188,10 +188,23 @@ async def ai_generate_strategy(req: AIGenerateRequest):
 # ── Summary / cache endpoints ──────────────────────────────────────────────────
 
 @router.get("/summary")
-async def get_summary():
+def get_summary(compact: bool = False):
     """Return cached summary of all strategy results (< 24h old)."""
     from quantforge.screener.cache import get_cached, cache_info
     cached = get_cached()
+    if compact:
+        # The trading desk needs membership, not the full factor matrix.
+        results = (cached or {}).get("results", {})
+        return {
+            "saved_at": (cached or {}).get("saved_at"),
+            "errors": list((cached or {}).get("errors", {}))
+            + [key for key, res in results.items() if res.get("error")],
+            "results": {
+                key: {"stocks": [{"code": stock["code"], "name": stock.get("name")}
+                                  for stock in res.get("stocks", []) if stock.get("code")]}
+                for key, res in results.items() if not res.get("error")
+            },
+        }
     if cached:
         return {**cached, "from_cache": True, "info": cache_info()}
     return {"from_cache": False, "results": {}, "info": cache_info()}
@@ -208,6 +221,8 @@ async def run_summary(background_tasks: BackgroundTasks, force: bool = False):
             return {**cached, "from_cache": True, "info": cache_info()}
 
     result = await run_all()
+    if not result["results"] and result["errors"]:
+        raise HTTPException(status_code=503, detail="选股失败，请检查行情数据。已有缓存已保留。")
     return {**result, "from_cache": False, "info": cache_info()}
 
 

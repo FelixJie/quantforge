@@ -70,7 +70,7 @@
       <div class="sp-main">
         <span class="sp-title">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-          短线情绪
+          短线情绪 · {{ spLast.date.slice(5) }}
         </span>
         <span class="sp-phase" :class="phaseClass(spPhase)" :title="spPhaseTip">{{ spPhase || '—' }}</span>
         <span v-if="sentiment?.forecast" class="sp-chain">
@@ -83,12 +83,12 @@
         <span v-else class="sp-hist">推演历史积累中（≥8 个交易日后可用）</span>
       </div>
       <div class="sp-metrics">
-        <span class="sp-metric">涨停 <b class="pos">{{ spLast.zt ?? '—' }}</b><i v-if="spZtDelta != null" :class="spZtDelta >= 0 ? 'pos' : 'neg'">{{ spZtDelta >= 0 ? '+' : '' }}{{ spZtDelta }}</i></span>
-        <span class="sp-metric">炸板 <b>{{ spLast.zb ?? '—' }}</b></span>
+        <span class="sp-metric">涨停 <b class="pos">{{ spLast.up ?? '—' }}</b><i v-if="spZtDelta != null" :class="spZtDelta >= 0 ? 'pos' : 'neg'">{{ spZtDelta >= 0 ? '+' : '' }}{{ spZtDelta }}</i></span>
+        <span class="sp-metric">炸板 <b>{{ spLast.broken ?? '—' }}</b></span>
         <span class="sp-metric">封板率 <b>{{ spLast.seal != null ? spLast.seal + '%' : '—' }}</b></span>
         <span class="sp-metric">最高板 <b>{{ spLast.top ?? '—' }}</b></span>
-        <span class="sp-metric">连板 <b>{{ spLast.lb ?? '—' }}</b></span>
-        <span class="sp-metric">首板晋级 <b>{{ spPromo != null ? spPromo + '%' : '—' }}</b></span>
+        <span class="sp-metric">连板 <b>{{ spLast.consecutive ?? '—' }}</b></span>
+        <span class="sp-metric">首板晋级 <b>{{ spLast.promotion != null ? spLast.promotion + '%' : '—' }}</b></span>
       </div>
       <span v-if="spBars.length" class="sp-spark" :title="spBars.map(b => b.label).join('　')">
         <svg viewBox="0 0 135 34" preserveAspectRatio="none">
@@ -349,6 +349,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import axios from 'axios'
+import { latestMood } from '../utils/research'
 import StockMiniChart from '../components/StockMiniChart.vue'
 import { useWatchlistStore } from '../stores/watchlist'
 import VChart from '../charts'
@@ -539,29 +540,13 @@ async function loadSentimentHome() {
   } catch { /* 静默: 无归档数据时整条隐藏 */ }
 }
 
-function _lastNN(arr) {
-  for (let i = (arr || []).length - 1; i >= 0; i--) if (arr[i] != null) return arr[i]
-  return null
-}
-
-const spPhase = computed(() => sentiment.value?.forecast?.phase_now || '')
-const spLast = computed(() => {
-  const s = sentiment.value
-  if (!s?.count) return null
-  return { zt: _lastNN(s.zt), zb: _lastNN(s.zb), seal: _lastNN(s.seal), top: _lastNN(s.top), lb: _lastNN(s.lb) }
-})
-// 涨停家数较上一交易日的增减
+const spLast = computed(() => latestMood(sentiment.value))
+const spPhase = computed(() => spLast.value?.phase || '')
 const spZtDelta = computed(() => {
-  const zt = sentiment.value?.zt || []
-  for (let i = zt.length - 1; i >= 0; i--) {
-    if (zt[i] != null) {
-      for (let j = i - 1; j >= 0; j--) if (zt[j] != null) return zt[i] - zt[j]
-      return null
-    }
-  }
-  return null
+  const prev = sentiment.value?.zt?.at(-2)
+  const now = spLast.value?.up
+  return now == null || prev == null ? null : now - prev
 })
-const spPromo = computed(() => _lastNN(sentiment.value?.promo12 || []))
 // 迷你柱状图: 近 15 个有值交易日的涨停家数
 const spBars = computed(() => {
   const s = sentiment.value

@@ -9,6 +9,7 @@
       </button>
       <router-link v-if="/^[0-9]{6}$/.test(code)" class="sp-back" :to="{path:'/', query:{page:'hold', symbol:code}}">录入持仓跟踪</router-link>
       <router-link class="sp-back" to="/stock-compare">个股对比</router-link>
+      <router-link v-if="/^[0-9]{6}$/.test(code)" class="sp-back" :to="{ path: '/backtest', query: { symbol: code } }">策略回测</router-link>
     </div>
     <StockAnalysisDetail :key="code" :symbol="code" />
   </div>

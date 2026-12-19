@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import math
 import sys
 import uuid
 from datetime import datetime
@@ -15,6 +16,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from quantforge.api.deps import get_backtest_engine
+from quantforge.backtest.analyzer import _compute_round_trips
 from quantforge.backtest.engine import BacktestEngine
 from quantforge.core.constants import Exchange, Interval
 
@@ -70,6 +72,12 @@ async def _run_backtest(job_id: str, req: BacktestRequest, engine: BacktestEngin
         start = datetime.strptime(req.start, "%Y-%m-%d")
         end = datetime.strptime(req.end, "%Y-%m-%d")
 
+        params = req.params.copy()
+        if len(req.symbols) == 1:
+            params.setdefault("symbol", req.symbols[0])
+            if hasattr(strategy_cls, "exchange"):
+                params.setdefault("exchange", exchange)
+
         result = await engine.run(
             strategy_cls=strategy_cls,
             symbols=req.symbols,
@@ -78,7 +86,7 @@ async def _run_backtest(job_id: str, req: BacktestRequest, engine: BacktestEngin
             exchange=exchange,
             interval=Interval.DAILY,
             initial_capital=req.initial_capital,
-            params=req.params,
+            params=params,
             download_missing=False,
             enable_risk=req.enable_risk,
         )
@@ -106,20 +114,8 @@ async def _run_backtest(job_id: str, req: BacktestRequest, engine: BacktestEngin
             except Exception:
                 continue
 
-        # Build round-trips (buy→sell pairs) for P&L per trade
-        round_trips = []
-        opens: list = []
-        for tr in trades_list:
-            if tr["direction"] == "long":
-                opens.append(tr)
-            elif tr["direction"] == "short" and opens:
-                buy = opens.pop(0)
-                pnl_pct = (tr["price"] - buy["price"]) / buy["price"] * 100 if buy["price"] else 0
-                round_trips.append({
-                    "entry_date": buy["date"], "exit_date": tr["date"],
-                    "entry_price": buy["price"], "exit_price": tr["price"],
-                    "volume": tr["volume"], "pnl_pct": round(pnl_pct, 2),
-                })
+        # Share matching and net-of-fee returns with the win rate calculation.
+        round_trips = _compute_round_trips(result.trades)
 
         # Extra metrics: avg/max hold days, best/worst trade
         hold_days_list = []
@@ -140,11 +136,10 @@ async def _run_backtest(job_id: str, req: BacktestRequest, engine: BacktestEngin
         bars_list = []
         if req.symbols:
             try:
-                from quantforge.core.constants import Interval
                 sym0 = req.symbols[0]
                 start_dt = datetime.strptime(req.start, "%Y-%m-%d")
                 end_dt   = datetime.strptime(req.end,   "%Y-%m-%d")
-                df_bars = engine._data_manager.load_bars(sym0, Interval("1d"), start_dt, end_dt)
+                df_bars = engine._data_manager.load_bars(sym0, Interval.DAILY, start_dt, end_dt)
                 if not df_bars.empty:
                     bars_list = (
                         df_bars[["datetime", "open", "high", "low", "close", "volume"]]
@@ -160,12 +155,15 @@ async def _run_backtest(job_id: str, req: BacktestRequest, engine: BacktestEngin
         # Store result
         _jobs[job_id].update({
             "status": "done",
-            "metrics": result.metrics,
+            "metrics": {
+                key: None if isinstance(value, float) and not math.isfinite(value) else value
+                for key, value in result.metrics.items()
+            },
             "equity_curve": result.equity_curve[["date", "equity"]].assign(
                 date=lambda df: df["date"].dt.strftime("%Y-%m-%d")
             ).to_dict(orient="records"),
             "trade_count": len(result.trades),
-            "has_report": True,
+            "has_report": job_id in _reports,
             "trades": trades_list,
             "round_trips": round_trips,
             "bars": bars_list,

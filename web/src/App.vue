@@ -6,7 +6,7 @@ import { Search, X, Menu, Bell, LogOut, ChevronRight, ArrowRight, LayoutGrid, Do
 import { useAuthStore } from './stores/auth'
 import { research, dismissToast, requestOpen } from './stores/research'
 import DialogHost from './components/DialogHost.vue'
-import { groups, availableModules, currentModule } from './investment/modules'
+import { groups, availableModules, currentModule, researchRoutes } from './investment/modules'
 import { latestBoard, fetchBoard } from './investment/board'
 import './investment/workspace.css'
 
@@ -111,6 +111,9 @@ onUnmounted(() => {
       <button v-if="drawer" class="qw-shade" aria-label="关闭导航" @click="drawer = false" />
       <aside class="qw-sidebar" :class="{open: drawer}" aria-label="功能导航">
         <router-link class="qw-directory-link" to="/tools"><LayoutGrid :size="16"/>功能工作台<ChevronRight :size="14"/></router-link>
+        <nav class="qw-research-links" aria-label="投研快捷入口">
+          <router-link v-for="item in researchRoutes" :key="item.path" :to="item.to">{{item.label}}</router-link>
+        </nav>
         <nav v-for="g in groups" :key="g.id" :aria-label="g.title">
           <h2>{{g.title}}</h2>
           <router-link v-for="item in catalog.filter(m => m.group === g.id)" :key="item.id" :to="item.to" :class="{active: isActive(item)}" :aria-current="isActive(item) ? 'page' : undefined">{{item.title}}</router-link>
@@ -135,7 +138,14 @@ onUnmounted(() => {
           </template>
           <router-view v-else v-slot="{Component}"><component :is="Component" /></router-view>
         </main>
-        <nav v-if="related.length" class="qw-next" aria-label="关联工作流程"><span>继续研究</span><router-link v-for="item in related" :key="item.id" :to="item.to">{{item.title}}<ArrowRight :size="13"/></router-link></nav>
+        <nav class="qw-next" :class="{ 'qw-no-related': !related.length }" aria-label="关联工作流程">
+          <div class="qw-mobile-research">
+            <router-link to="/">首页</router-link>
+            <router-link v-for="item in researchRoutes" :key="item.path" :to="item.to" :aria-label="item.label">{{item.short}}</router-link>
+          </div>
+          <span v-if="related.length">继续研究</span>
+          <router-link v-for="item in related" :key="item.id" :to="item.to">{{item.title}}<ArrowRight :size="13"/></router-link>
+        </nav>
       </div>
     </div>
     <div v-if="directory" class="qw-modal-backdrop" @click.self="directory = false">

@@ -1,5 +1,7 @@
 """Performance metrics computation for backtest results."""
 
+from collections import defaultdict, deque
+
 import numpy as np
 import pandas as pd
 
@@ -123,27 +125,35 @@ def compute_metrics(
 
 
 def _compute_round_trips(trades: list) -> list[dict]:
-    """Pair buy and sell trades into round-trips for win-rate calculation."""
-    by_symbol: dict[str, list] = {}
+    """Match lots FIFO by symbol and prorate both sides' fees for partial fills."""
+    lots = defaultdict(deque)
+    matched = []
     for trade in trades:
-        sym = trade.symbol
-        if sym not in by_symbol:
-            by_symbol[sym] = []
-        by_symbol[sym].append(trade)
-
-    round_trips = []
-    for sym, sym_trades in by_symbol.items():
-        buy_queue: list = []
-        for trade in sym_trades:
-            if trade.direction == Direction.LONG:
-                buy_queue.append(trade)
-            elif trade.direction == Direction.SHORT and buy_queue:
-                buy = buy_queue.pop(0)
-                pnl = (trade.price - buy.price) * min(trade.volume, buy.volume)
-                pnl -= trade.commission + buy.commission
-                round_trips.append({"symbol": sym, "pnl": pnl})
-
-    return round_trips
+        queue = lots[trade.symbol]
+        if trade.volume <= 0:
+            continue
+        if trade.direction == Direction.LONG:
+            queue.append((trade, trade.volume))
+            continue
+        remaining = trade.volume
+        while remaining > 0 and queue:
+            buy, available = queue[0]
+            qty = min(remaining, available)
+            cost = qty * (buy.price + buy.commission / buy.volume)
+            pnl = qty * (trade.price - trade.commission / trade.volume) - cost
+            matched.append({
+                "symbol": trade.symbol, "volume": qty, "pnl": pnl,
+                "entry_date": buy.datetime.strftime("%Y-%m-%d") if buy.datetime else None,
+                "exit_date": trade.datetime.strftime("%Y-%m-%d") if trade.datetime else None,
+                "entry_price": buy.price, "exit_price": trade.price,
+                "pnl_pct": round(100 * pnl / cost, 2) if cost else 0,
+            })
+            remaining -= qty
+            if qty == available:
+                queue.popleft()
+            else:
+                queue[0] = (buy, available - qty)
+    return matched
 
 
 def _empty_metrics() -> dict:

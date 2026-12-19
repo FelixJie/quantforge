@@ -167,11 +167,13 @@ async def run_screener(config: ScreenerConfig, universe: pd.DataFrame | None = N
     sector_dist = _sector_distribution(scored)
 
     # Factors that were used (non-zero weight)
-    factors_used = [k for k, v in config.factor_weights.items() if v and v > 0]
+    factor_cols = [col for col in scored.columns if col.startswith("factor_")]
+    factors_used = [col.removeprefix("factor_") for col in factor_cols]
 
     # Serialize to list of dicts
     keep_cols = ["rank", "code", "name", "price", "change_pct", "pe", "pb",
                  "market_cap", "circulating_cap", "turnover_rate", "score", "score_pct"]
+    keep_cols.extend(factor_cols)
     if "industry" in top.columns:
         keep_cols.append("industry")
     if "roe" in top.columns:

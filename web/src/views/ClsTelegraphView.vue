@@ -20,14 +20,19 @@
       </button>
     </div>
 
+    <div v-if="loadError" role="alert" class="text-2">{{ loadError }}
+      <button class="btn-ghost btn-sm" @click="searchMode ? loadSearch() : loadCls()">重试</button>
+    </div>
+    <div v-if="staleAt && !searchMode" class="text-2" role="status">电报更新失败，显示 {{ fmtUpdated(staleAt) }} 的缓存</div>
+
     <!-- ── 汇总分析面板 ── -->
     <div v-if="showSummary" class="panel summary-panel">
       <div v-if="loadingSummary" class="panel-loading">
         <span class="spinner"></span><span class="text-2">AI 正在汇总盘面…</span>
       </div>
-      <template v-else-if="summary">
+      <template v-else-if="summary?.count">
         <div class="summary-head">
-          <span class="summary-title">📊 盘面汇总分析</span>
+          <span class="summary-title">全部电报汇总</span>
           <span v-if="summary.sentiment" :class="['sent-pill', sentClass(summary.sentiment.level)]">
             情绪 {{ summary.sentiment.label }} · {{ summary.sentiment.score }}
           </span>
@@ -46,7 +51,7 @@
           <span class="cls-chip stock" v-for="s in summary.hot_stocks" :key="s.name"
                 :title="s.code ? '查看个股详情' : '搜索相关电报'" @click="s.code ? openStock(s) : searchSubject(s.name)">{{ s.name }}<i>×{{ s.count }}</i></span>
         </div>
-        <div class="summary-foot text-3">基于最近 {{ summary.count }} 条电报 · {{ fmtUpdated(summary.updated_at) }}</div>
+        <div class="summary-foot text-3">{{ summary.stale ? '旧缓存 · ' : '' }}基于最近 {{ summary.count }} 条全部电报 · {{ fmtUpdated(summary.updated_at) }}</div>
       </template>
       <div v-else class="empty-card"><span class="text-3">暂无汇总，点「重新分析」生成</span></div>
     </div>
@@ -68,7 +73,7 @@
           <div v-for="item in clsItems" :key="item.id"
                :class="['cls-item', { 'is-red': item.is_red, 'is-new': item._isNew }]"
                @click="onItemClick(item)">
-            <div class="cls-time" :title="item.date || item.time">{{ item.time }}</div>
+            <div class="cls-time" :title="item.date || item.time">{{ item.time }}<br>{{ item.date?.slice(5) }}</div>
             <div class="cls-body">
               <div class="cls-text">
                 <span v-if="item._isNew" class="new-badge">NEW</span>
@@ -113,14 +118,18 @@
 </template>
 
 <script setup>
-import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 
 const router  = useRouter()
 const clsItems    = ref([])
 const loadingCls  = ref(false)
-const clsCategory = ref('')        // '' 全部 / 'red' 重点
+const route = useRoute()
+const clsCategory = computed(() => route.query.category === 'red' ? 'red' : '')
+const staleAt = ref('')
+const loadError = ref('')
+let revision = 0
 const clsCursor   = ref('')
 const clsMore     = ref(false)     // 加载更多中
 const timelineRef = ref(null)
@@ -218,13 +227,33 @@ function markNew(items) {
   return items
 }
 
+function beginRequest(reset) {
+  loadError.value = ''
+  if (reset) {
+    revision++
+    clsMore.value = false
+    staleAt.value = ''
+    clsItems.value = []
+  }
+  return revision
+}
+function finishRequest(id) {
+  if (id === revision) {
+    loadingCls.value = false
+    clsMore.value = false
+  }
+}
+
 async function loadCls(reset = true) {
+  const id = beginRequest(reset)
   if (reset) { loadingCls.value = true; clsCursor.value = ''; pendingItems.value = [] }
   else { clsMore.value = true }
   try {
     const res = await axios.get('/api/news/cls', {
       params: { count: 40, category: clsCategory.value, last_time: reset ? '' : clsCursor.value },
     })
+    if (id !== revision) return
+    if (reset) staleAt.value = res.data.stale ? res.data.updated_at : ''
     const items = (res.data.items || []).map(i => normClsItem(i))
     clsCursor.value = res.data.next_cursor || ''
     if (reset) clsItems.value = markNew(items)
@@ -232,17 +261,23 @@ async function loadCls(reset = true) {
       const seen = new Set(clsItems.value.map(i => i.id))
       clsItems.value = [...clsItems.value, ...items.filter(i => !seen.has(i.id))]
     }
-  } catch {} finally { loadingCls.value = false; clsMore.value = false }
+  } catch {
+    if (id === revision) loadError.value = '电报读取失败'
+  } finally { finishRequest(id) }
 }
 
 // ── 自动刷新：只探测新电报，不重置已加载列表 ────────────────────
 async function checkNew() {
-  if (searchMode.value) return
+  if (searchMode.value || loadingCls.value || document.hidden) return
+  const id = revision
   if (!clsItems.value.length) { loadCls(true); return }
   try {
     const res = await axios.get('/api/news/cls', {
       params: { count: 40, category: clsCategory.value },
     })
+    if (id !== revision) return
+    staleAt.value = res.data.stale ? res.data.updated_at : ''
+    if (res.data.stale) return
     const ids = new Set(clsItems.value.map(i => i.id))
     const fresh = (res.data.items || [])
       .filter(i => !ids.has(i.id))
@@ -274,18 +309,20 @@ function onTimelineScroll() {
 
 function switchClsCategory(cat) {
   if (clsCategory.value === cat) return
-  clsCategory.value = cat
-  loadCls(true)
+  router.replace({ path: '/cls', query: cat ? { category: cat } : {} })
 }
+watch(clsCategory, clearSearch)
 
 // ── 搜索逻辑 ──────────────────────────────────────────────────
 async function loadSearch(reset = true) {
+  const id = beginRequest(reset)
   if (reset) { loadingCls.value = true; searchPage.value = 0; pendingItems.value = [] }
   else { clsMore.value = true; searchPage.value += 1 }
   try {
     const res = await axios.get('/api/news/cls/search', {
       params: { keyword: activeKw.value, page: searchPage.value, rn: 30 },
     })
+    if (id !== revision) return
     const items = (res.data.items || []).map(i => normClsItem(i, true))
     hasMore.value = !!res.data.has_more
     if (reset) clsItems.value = items
@@ -293,7 +330,12 @@ async function loadSearch(reset = true) {
       const seen = new Set(clsItems.value.map(i => i.id))
       clsItems.value = [...clsItems.value, ...items.filter(i => !seen.has(i.id))]
     }
-  } catch {} finally { loadingCls.value = false; clsMore.value = false }
+  } catch {
+    if (id === revision) {
+      if (!reset) searchPage.value--
+      loadError.value = '搜索失败'
+    }
+  } finally { finishRequest(id) }
 }
 
 function doSearch() {

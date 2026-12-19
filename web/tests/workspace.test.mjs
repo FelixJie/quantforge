@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
 const source = await readFile(new URL('../src/investment/modules.js', import.meta.url), 'utf8')
-const { modules, availableModules, currentModule, groups } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+const { modules, availableModules, currentModule, groups, researchRoutes } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 
 test('every active page has a workspace destination, including old deep links', async () => {
   const main = await readFile(new URL('../src/main.js', import.meta.url), 'utf8')
@@ -41,4 +41,14 @@ test('workspace destinations and workflow references are unique and resolve', ()
     assert.ok(groups.some(g => g.id === m.group), m.id)
     for (const id of m.next) assert.ok(modules.some(n => n.id === id), `${m.id} -> ${id}`)
   }
+})
+
+test('research shortcuts open ordinary workspace pages and prioritize red headlines', () => {
+  const catalog = availableModules(false)
+  assert.deepEqual(Object.keys(researchRoutes), ['screen', 'quant', 'mood', 'news'])
+  for (const { path, to } of Object.values(researchRoutes)) {
+    assert.equal(to.split('?')[0], path)
+    assert.ok(catalog.some(item => item.to === path))
+  }
+  assert.equal(researchRoutes.news.to, '/cls?category=red')
 })

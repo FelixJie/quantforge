@@ -69,7 +69,7 @@
         <span class="qp-stage-badge">{{ stageLabel }}</span>
         <span v-if="status.error" class="qp-error">{{ status.error }}</span>
         <span v-else-if="status.finished_at" class="qp-done">完成 · {{ status.finished_at?.slice(11) }}</span>
-        <span v-else-if="status.pending" class="qp-pending">今日尚未运行</span>
+        <span v-else-if="status.pending" class="qp-pending">所选日期尚未运行</span>
         <span v-else class="qp-running">运行中…</span>
       </div>
       <div class="qp-status-meta">
@@ -88,9 +88,11 @@
       <section class="qp-card qp-cands">
         <div class="qp-card-head">
           <h2>融合候选 Top{{ candidates.length }}</h2>
+          <router-link v-if="candidates.length" class="qp-code" :to="backtestLink(candidates)">逐股回测前 {{ Math.min(candidates.length, 10) }} 只</router-link>
           <span class="qp-hint">综合分 = 多源加权(0.3 地板 + 共识加成),levels 来自动能/趋势</span>
         </div>
-        <div v-if="!candidates.length && !loading" class="qp-empty">暂无候选,点右上角「手动触发」生成</div>
+        <div v-if="candidatesError" class="qp-empty">候选读取失败，请刷新重试</div>
+        <div v-else-if="!candidates.length && !loading" class="qp-empty">所选日期暂无候选</div>
         <table v-else class="qp-table">
           <thead>
             <tr>
@@ -468,16 +470,16 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import axios from 'axios'
 import { useDialog } from '../composables/useDialog'
+import { cnDate, backtestLink } from '../utils/research'
 const { confirm, alert } = useDialog()
-
-const today = () => new Date().toISOString().slice(0, 10)
-const selectedDate = ref(today())
+const selectedDate = ref(cnDate())
 
 const tab = ref('pipeline')
 const loading = ref(false)
 const running = ref(false)
 const status = ref({})
 const candidates = ref([])
+const candidatesError = ref(false)
 const report = ref({})
 const history = ref([])
 const winrate = ref(null)
@@ -629,26 +631,37 @@ const fmtPct = (v) => v == null ? '-' : (v >= 0 ? '+' : '') + Number(v).toFixed(
 const wrClass = (h) => h.win_rate == null ? '' : (h.win_rate >= 55 ? 'good' : h.win_rate >= 40 ? 'ok' : 'bad')
 
 async function loadStatus() {
+  const date = selectedDate.value
   try {
-    const { data } = await axios.get('/api/quant/status', { params: { date: selectedDate.value } })
+    const { data } = await axios.get('/api/quant/status', { params: { date } })
+    if (date !== selectedDate.value) return
     status.value = data
     // 运行中则轮询
     const running = data.stage && !['done', 'error', 'pending'].includes(data.stage)
     if (running) startPolling()
     else stopPolling()
-  } catch { status.value = { pending: true } }
+  } catch { if (date === selectedDate.value) status.value = { error: '状态加载失败，请刷新重试' } }
 }
 async function loadCandidates() {
+  const date = selectedDate.value
   try {
-    const { data } = await axios.get('/api/quant/candidates', { params: { date: selectedDate.value } })
+    const { data } = await axios.get('/api/quant/candidates', { params: { date } })
+    if (date !== selectedDate.value) return
+    candidatesError.value = false
     candidates.value = data.candidates || []
-  } catch { candidates.value = [] }
+  } catch {
+    if (date !== selectedDate.value) return
+    candidatesError.value = true
+    candidates.value = []
+  }
 }
 async function loadReport() {
+  const date = selectedDate.value
   try {
-    const { data } = await axios.get('/api/quant/report', { params: { date: selectedDate.value } })
+    const { data } = await axios.get('/api/quant/report', { params: { date } })
+    if (date !== selectedDate.value) return
     report.value = data
-  } catch { report.value = { pending: true } }
+  } catch { if (date === selectedDate.value) report.value = { pending: true } }
 }
 async function loadHistory() {
   try {
@@ -658,9 +671,14 @@ async function loadHistory() {
   } catch { history.value = []; winrate.value = null }
 }
 async function loadAll() {
+  const date = selectedDate.value
+  candidatesError.value = false
+  candidates.value = []
+  status.value = {}
+  report.value = {}
   loading.value = true
   await Promise.all([loadStatus(), loadCandidates(), loadReport(), loadHistory(), loadStrategy()])
-  loading.value = false
+  if (date === selectedDate.value) loading.value = false
 }
 async function loadStrategy() {
   try {
@@ -753,8 +771,8 @@ async function switchTab(t) {
   if (t === 'replay' && !rp.value.start) {
     // 默认近两周(约10个交易日)
     const n = new Date()
-    rp.value.end = n.toISOString().slice(0, 10)
-    rp.value.start = new Date(n.getTime() - 13 * 86400000).toISOString().slice(0, 10)
+    rp.value.end = cnDate(n)
+    rp.value.start = cnDate(new Date(n.getTime() - 13 * 86400000))
   }
 }
 async function paperStart() {
@@ -789,7 +807,7 @@ onUnmounted(() => { stopPolling(); stopPaperPolling(); if (rpPollTimer) clearInt
 .qp-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 8px; }
 .qp-title { font-size: 20px; font-weight: 700; margin: 0; }
 .qp-subtitle { font-size: 12px; color: var(--text-2); margin-left: 8px; }
-.qp-header-right { display: flex; gap: 8px; align-items: center; }
+.qp-header-right { display: flex; flex-wrap:wrap; gap: 8px; align-items: center; }
 .qp-date { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-card); color: var(--text-1); }
 .qp-btn { padding: 7px 14px; border: none; border-radius: 6px; background: var(--accent, #3b82f6); color: #fff; cursor: pointer; font-size: 13px; }
 .qp-btn:disabled { opacity: .5; cursor: default; }
@@ -813,8 +831,8 @@ onUnmounted(() => { stopPolling(); stopPaperPolling(); if (rpPollTimer) clearInt
 
 .qp-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 14px; margin-bottom: 14px; }
 @media (max-width: 900px) { .qp-grid { grid-template-columns: 1fr; } }
-.qp-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
-.qp-card-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
+.qp-card { min-width:0; overflow-x:auto; background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.qp-card-head { display: flex; flex-wrap:wrap; gap:8px; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
 .qp-card-head h2 { font-size: 15px; margin: 0; }
 .qp-hint { font-size: 11px; color: var(--text-3); }
 .qp-empty { color: var(--text-3); padding: 24px; text-align: center; font-size: 13px; }

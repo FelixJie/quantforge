@@ -79,3 +79,14 @@
 .qf-workspace-theme :is(.intraday-modal,.intraday-head) {border-color:var(--border-light)}
 .qw-tools>.qw-icon {position:relative}
 .qw-unread {position:absolute;right:4px;top:6px;width:6px;height:6px;background:#ff6979;border-radius:50%}
+
+.qw-research-links {display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.qw-sidebar .qw-research-links a {text-align:center;background:var(--bg-surface);padding-inline:2px}
+.qw-mobile-research {display:none}
+@media(min-width:801px){.qw-next.qw-no-related {display:none}}
+@media(max-width:800px){
+  .qw-next {padding-block:0}
+  .qw-mobile-research {display:flex;flex:0 0 100%;align-items:center}
+  .qw-mobile-research a {flex:1;justify-content:center;min-height:44px;font-size:13px;color:var(--text-2)}
+  .qw-mobile-research a.router-link-exact-active {color:var(--accent);font-weight:600}
+}

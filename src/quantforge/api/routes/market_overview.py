@@ -24,6 +24,7 @@ import datetime as _dt
 import json
 import logging
 import math
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter
 
@@ -35,8 +36,9 @@ router = APIRouter(prefix="/market-overview", tags=["market-overview"])
 
 _KV_TTL_INTRADAY = 90      # 盘中 90s
 _KV_TTL_CLOSED = 900       # 盘后/周末 15min
-_CACHE_KEY = "market_overview:v3:{date}"
-_AI_KEY = "market_overview:ai_brief:v1:{date}"
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+_CACHE_KEY = "market_overview:v4:{date}"
+_AI_KEY = "market_overview:ai_brief:v2:{date}"
 _AI_TTL = 30 * 60
 
 _PHASE_BASE = {"冰点": 22, "退潮": 30, "分化": 50, "回暖": 46, "发酵": 64, "高潮": 78}
@@ -149,11 +151,11 @@ def _phase_ability(phase: str | None, cards: dict, promo12) -> dict | None:
 # ── 工具 ─────────────────────────────────────────────────────────────────────
 
 def _today() -> str:
-    return _dt.date.today().isoformat()
+    return _dt.datetime.now(_SHANGHAI).date().isoformat()
 
 
 def _intraday() -> bool:
-    now = _dt.datetime.now()
+    now = _dt.datetime.now(_SHANGHAI)
     if now.weekday() >= 5:
         return False
     hm = now.hour * 100 + now.minute
@@ -241,7 +243,7 @@ def _score_emotion(cards: dict, phase: str | None, promo12) -> dict:
     if top >= 5:
         s += 5
         notes.append(f"空间板 {top} 板")
-    elif top <= 2 and zt is not None:
+    elif cards.get("top_height") is not None and top <= 2 and zt is not None:
         s -= 4
         notes.append(f"最高仅 {top} 板, 高度受压")
     if promo12 is not None:
@@ -252,9 +254,10 @@ def _score_emotion(cards: dict, phase: str | None, promo12) -> dict:
             s += 3
             notes.append(f"首板晋级率 {promo12}% 活跃")
     s = _clamp(s, 0, 100)
-    verdict = "、".join(notes) or "连板数据不足"
+    available = bool(phase or seal is not None or cards.get("top_height") is not None or promo12 is not None)
+    verdict = "、".join(notes) or ("短线指标无显著偏离" if available else "连板数据不足")
     return {
-        "key": "emotion", "label": "短线情绪", "score": round(s),
+        "key": "emotion", "label": "短线情绪", "score": round(s) if available else None,
         "weight": 0.25, "verdict": verdict,
         "read": "由连板梯队判情绪周期: 冰点(高度≤2+涨停缩)→回暖→发酵→高潮→退潮。"
                 "封板率=涨停/(涨停+炸板), >75% 强、<60% 弱; 首板晋级率是回暖领先指标。",
@@ -267,7 +270,7 @@ def _score_emotion(cards: dict, phase: str | None, promo12) -> dict:
 
 def _score_volume(vr: dict | None) -> dict:
     if not vr:
-        return {"key": "volume", "label": "量能", "score": 50, "weight": 0.15,
+        return {"key": "volume", "label": "量能", "score": None, "weight": 0.15,
                 "verdict": "量能数据预热中", "read": "预估全天成交量 ÷ 近5日均量(量比)。"
                 "1.0-1.3 温和放量最健康; <0.8 缩量观望; >1.5 巨量, 涨为确认跌为出货。",
                 "link": "/market-hub", "detail": {}}
@@ -290,7 +293,7 @@ def _score_volume(vr: dict | None) -> dict:
     else:
         s, verdict = 55, f"巨量(量比 {ratio}), 分歧加大注意波动"
     return {
-        "key": "volume", "label": "量能", "score": round(_clamp(s, 0, 100)),
+        "key": "volume", "label": "量能", "score": round(_clamp(s, 0, 100)) if ratio is not None else None,
         "weight": 0.15, "verdict": verdict,
         "read": "预估全天成交量 ÷ 近5日均量(量比)。1.0-1.3 温和放量最健康; "
                 "<0.8 缩量观望; >1.5 巨量, 涨为确认跌为出货。",
@@ -324,7 +327,7 @@ def _score_money(etf_total: dict | None, margin: dict | None) -> dict:
     s = _clamp(s, 0, 100)
     verdict = "；".join(notes) or "资金数据不足"
     return {
-        "key": "money", "label": "资金面", "score": round(s),
+        "key": "money", "label": "资金面", "score": round(s) if notes else None,
         "weight": 0.15, "verdict": verdict,
         "read": "国家队看宽基ETF份额净变动(日频, 份额×收盘价), 连续净流入=护盘; "
                 "两融余额增速代表杠杆资金进取度。北向已停披露, 用南向做旁证。",
@@ -337,12 +340,12 @@ def _score_money(etf_total: dict | None, margin: dict | None) -> dict:
 def _score_trend(fcs: list[dict]) -> dict:
     sh = next((f for f in fcs if f.get("code") in ("sh000001", "000001")), None)
     use = sh or (fcs[0] if fcs else None)
-    if not use:
-        return {"key": "trend", "label": "趋势", "score": 50, "weight": 0.15,
+    if not use or use.get("final_score") is None:
+        return {"key": "trend", "label": "趋势", "score": None, "weight": 0.15,
                 "verdict": "趋势预测尚未生成", "read": "三维度(技术/情绪/信息)加权合成"
                 "的多空判断, 16:30 结算跟踪胜率。看方向更要看 confidence 与维度一致性。",
                 "link": "/trend", "detail": {}}
-    s = _clamp(float(use.get("final_score") or 50), 0, 100)
+    s = _clamp(float(use["final_score"]), 0, 100)
     direction = use.get("final_direction") or "震荡"
     conf = use.get("final_confidence")
     chg = _r1(use.get("change_pct"))
@@ -368,7 +371,7 @@ def _score_narrative(ov: dict) -> dict:
     nets = {k: (cur.get(k) or {}).get("net") for k in ("retail", "institution", "media")}
     vals = [v for v in nets.values() if v is not None]
     if not vals:
-        return {"key": "narrative", "label": "舆情", "score": 50, "weight": 0.10,
+        return {"key": "narrative", "label": "舆情", "score": None, "weight": 0.10,
                 "verdict": "舆情快照未就绪(16:40 采集)",
                 "read": "散户(股吧)/机构(研报+星球)/自媒体三主体净情感, 0=中性。"
                         "机构与散户背离时留意: 机构升散户降常见于磨底。",
@@ -408,9 +411,9 @@ def _build_watch(breadth, emotion, volume, money, trend, sub: dict) -> list[dict
         add("warn", f"空间板已达 {top} 板, 情绪高位, 盯龙头分歧与断板情况", "/lianban")
     if zt is not None and d.get("dt") is not None and d["dt"] >= max(5, (zt or 0) // 3):
         add("risk", f"跌停 {d['dt']} 家偏多, 亏钱效应扩散", "/lianban")
-    if promo := d.get("promo12"):
-        if promo < 25:
-            add("warn", f"首板晋级率仅 {promo}%, 接力意愿弱, 情绪回暖待确认", "/lianban")
+    promo = d.get("promo12")
+    if promo is not None and promo < 25:
+        add("warn", f"首板晋级率仅 {promo}%, 接力意愿弱, 情绪回暖待确认", "/lianban")
 
     b = breadth.get("detail") or {}
     ratio = b.get("advance_decline_ratio")
@@ -443,6 +446,8 @@ def _build_watch(breadth, emotion, volume, money, trend, sub: dict) -> list[dict
     if delta and (delta.get("institution") or 0) <= -5:
         add("warn", "机构端舆情明显转弱, 中期逻辑留意变化", "/sentiment-monitor")
 
+    if not out and any(s.get("score") is None for s in sub.values()):
+        add("info", "部分指标缺失，暂不能判断整体市场风险", "/market-hub")
     if not out:
         add("info", "各项指标无极端值: 常规跟踪量能(量比)与宽度(涨跌比)即可", "/market-hub")
     order = {"risk": 0, "warn": 1, "info": 2}
@@ -457,11 +462,22 @@ def _label_of(score: float) -> str:
     return _LABEL_BANDS[-1][1]
 
 
+def _composite(subs: dict) -> tuple[int | None, int]:
+    """Only observed dimensions contribute. Suppress the gauge below half coverage."""
+    observed = [s for s in subs.values() if s["score"] is not None]
+    weight = sum(s["weight"] for s in observed)
+    coverage = round(weight * 100)
+    if coverage < 50:
+        return None, coverage
+    return round(sum(s["score"] * s["weight"] for s in observed) / weight), coverage
+
+
 def _headline(subs: dict) -> str:
     """取偏离 50 最远的两个子分作一句话概括。"""
-    ranked = sorted(subs.values(), key=lambda x: abs((x.get("score") or 50) - 50), reverse=True)
+    ranked = sorted((s for s in subs.values() if s["score"] is not None),
+                    key=lambda x: abs(x["score"] - 50), reverse=True)
     parts = [f"{s['label']}：{s['verdict']}" for s in ranked[:2] if s.get("verdict")]
-    return "；".join(parts)
+    return "；".join(parts) or "暂无可用指标，请稍后刷新"
 
 
 # ── 路由 ─────────────────────────────────────────────────────────────────────
@@ -517,8 +533,9 @@ async def get_overview(refresh: bool = False):
         hist = lbm_r["data"] or {}
         promo12 = (hist.get("promo12") or [None])[-1] if hist.get("promo12") else None
 
-    breadth = _score_breadth(brd_r["data"]) if brd_r["ok"] else {
-        "key": "breadth", "label": "市场宽度", "score": 50, "weight": 0.20,
+    brd = brd_r["data"] or {}
+    breadth = _score_breadth(brd) if brd.get("advance_decline_ratio") is not None else {
+        "key": "breadth", "label": "市场宽度", "score": None, "weight": 0.20,
         "verdict": "快照未就绪", "read": "", "link": "/market-hub", "detail": {}}
     emotion = _score_emotion(cards, phase, promo12)
     volume = _score_volume(vol_r["data"] if vol_r["ok"] else None)
@@ -530,14 +547,13 @@ async def get_overview(refresh: bool = False):
     idx_fcs = (trd_r["data"] or {}).get("index") or [] if trd_r["ok"] else []
     trend = _score_trend(idx_fcs)
     narr = _score_narrative(sent_r["data"]) if (sent_r["ok"] and (sent_r["data"] or {}).get("ok")) else {
-        "key": "narrative", "label": "舆情", "score": 50, "weight": 0.10,
+        "key": "narrative", "label": "舆情", "score": None, "weight": 0.10,
         "verdict": "舆情快照未就绪(16:40 采集)", "read": "", "link": "/sentiment-monitor", "detail": {}}
 
     subs = {s["key"]: s for s in (breadth, emotion, volume, money, trend, narr)}
     phase_ability = _phase_ability(phase, cards, promo12)
-    weights = {k: s["weight"] for k, s in subs.items()}
-    total = round(sum(subs[k]["score"] * weights[k] for k in subs) / sum(weights.values()))
-    label = _label_of(total)
+    total, coverage = _composite(subs)
+    label = _label_of(total) if total is not None else "数据不足"
 
     # ── 前端展示用的切片数据 ──
     indices = (idx_r["data"] or {}).get("indices") if idx_r["ok"] else None
@@ -579,8 +595,8 @@ async def get_overview(refresh: bool = False):
 
     payload = {
         "date": date,
-        "generated_at": _dt.datetime.now().isoformat(timespec="seconds"),
-        "score": total, "label": label, "headline": _headline(subs),
+        "generated_at": _dt.datetime.now(_SHANGHAI).isoformat(timespec="seconds"),
+        "score": total, "coverage_pct": coverage, "label": label, "headline": _headline(subs),
         "subs": {k: {kk: vv for kk, vv in s.items() if kk != "detail"}
                  for k, s in subs.items()},
         "subs_detail": subs,
@@ -614,7 +630,7 @@ async def get_overview(refresh: bool = False):
             "narrative_delta": (sent_r["data"] or {}).get("delta") if sent_r["ok"] else None,
             "macro_timeline": timeline[:6],
             "quant": {"status": (qst_r["data"] or {}).get("stage") if qst_r["ok"] else None,
-                      "n_candidates": len(quant_cands or [])},
+                      "n_candidates": len(quant_cands) if quant_cands is not None and not qc_r["data"].get("pending") else None},
         },
         "sources_ok": {k: v["ok"] for k, v in
                        (("indices", idx_r), ("breadth", brd_r), ("volume", vol_r),
@@ -639,12 +655,15 @@ async def ai_brief(refresh: bool = False):
             return cached
 
     ov = await get_overview(refresh=False)
-    if not ov or not ov.get("score"):
+    if not ov or ov.get("score") is None:
         return {"status": "error", "detail": "聚合数据未就绪"}
 
     lines = [f"日期 {ov['date']}(周末/节假日则最近交易日数据)",
              f"综合温度 {ov['score']}/100({ov['label']})"]
     for s in ov.get("subs", {}).values():
+        if s["score"] is None:
+            lines.append(f"- {s['label']}缺失，不作推断")
+            continue
         lines.append(f"- {s['label']} {s['score']}分: {s['verdict']}")
     sec = ov.get("sections") or {}
     idx = sec.get("indices") or []
@@ -701,6 +720,6 @@ async def ai_brief(refresh: bool = False):
     out = {"status": "ok", "date": date, "overall": str(overall).strip(),
            "watch": [{"indicator": w.get("indicator"), "why": w.get("why"),
                       "hint": w.get("hint")} for w in watch_out if isinstance(w, dict)][:4],
-           "generated_at": _dt.datetime.now().isoformat(timespec="seconds")}
+           "generated_at": _dt.datetime.now(_SHANGHAI).isoformat(timespec="seconds")}
     await asyncio.to_thread(db_cache.set, ck, out, _AI_TTL, "market")
     return out

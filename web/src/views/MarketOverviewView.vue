@@ -11,13 +11,14 @@
           </svg>
           <div class="gauge-center">
             <div class="gauge-num">{{ score ?? '—' }}</div>
-            <div class="gauge-label" :style="{ color: scoreColor }">{{ label || '加载中' }}</div>
+            <div class="gauge-label" :style="{ color: scoreColor }">{{ label || (loading ? '加载中' : '暂不可用') }}</div>
           </div>
         </div>
         <div class="hero-meta">
-          <div class="hero-headline">{{ headline || '聚合各模块数据中…' }}</div>
+          <div class="hero-headline">{{ loadFailed ? '加载失败，请刷新重试' : headline || '聚合各模块数据中…' }}</div>
           <div class="hero-sub">
             <span>{{ date }}</span>
+            <span v-if="ov?.coverage_pct < 100" class="warn-chip">有效权重 {{ ov.coverage_pct }}% · {{ ov.coverage_pct < 50 ? '不足一半，暂停综合评分' : '仅按有效项加权' }}</span>
             <span v-if="staleSources" class="warn-chip">{{ staleSources }} 项数据源未就绪</span>
             <button class="mini-btn" @click="load(true)" :disabled="loading">{{ loading ? '刷新中…' : '刷新' }}</button>
           </div>
@@ -50,8 +51,8 @@
           <span class="sub-w">{{ Math.round(s.weight * 100) }}%</span>
           <span class="q" @click.stop="toggleRead(s.key)" :title="'怎么看'">?</span>
         </div>
-        <div class="sub-bar"><div class="sub-fill" :style="{ width: s.score + '%', background: scoreColorOf(s.score) }"></div>
-          <div class="sub-score">{{ s.score }}</div>
+        <div class="sub-bar"><div class="sub-fill" :style="{ width: (s.score ?? 0) + '%', background: scoreColorOf(s.score) }"></div>
+          <div class="sub-score">{{ s.score ?? '—' }}</div>
         </div>
         <div class="sub-verdict">{{ s.verdict }}</div>
       </div>
@@ -63,7 +64,7 @@
       <!-- 情绪面 -->
       <div class="card blk">
         <div class="card-title">情绪面 <router-link class="goto" to="/lianban">连板聚焦 →</router-link></div>
-        <div class="kv"><span>情绪阶段</span><b :class="phaseCls(phase)">{{ phase || '—' }}</b></div>
+        <div class="kv"><span>情绪阶段 {{ sentFc?.base_date }}</span><b :class="phaseCls(phase)">{{ phase || '—' }}</b></div>
         <div class="kv"><span>涨停 / 跌停</span><b><span class="up">{{ cards?.zt_count ?? '—' }}</span> / <span class="down">{{ cards?.dt_count ?? '—' }}</span></b></div>
         <div class="kv"><span>炸板 / 封板率</span><b><span class="warn">{{ cards?.zb_count ?? '—' }}</span> / {{ cards?.seal_rate != null ? cards.seal_rate + '%' : '—' }}</b></div>
         <div class="kv"><span>最高板 / 连板家数</span><b>{{ cards?.top_height ?? '—' }} 板 / {{ cards?.lb_count ?? '—' }}</b></div>
@@ -201,6 +202,7 @@ const aiLoading = ref(false)
 const aiError = ref('')
 const expandedReads = ref([])
 
+const loadFailed = ref(false)
 const score = computed(() => ov.value?.score)
 const label = computed(() => ov.value?.label)
 const headline = computed(() => ov.value?.headline)
@@ -237,7 +239,7 @@ const quantStageText = computed(() => {
   return st === 'pending' ? '待跑' : (st || '—')
 })
 
-const scoreColor = computed(() => scoreColorOf(score.value ?? 50))
+const scoreColor = computed(() => scoreColorOf(score.value))
 
 function scoreColorOf(v) {
   if (v == null) return 'var(--text-3)'
@@ -292,10 +294,13 @@ function go(link) {
 
 async function load(refresh = false) {
   loading.value = true
+  loadFailed.value = false
   try {
     const r = await axios.get('/api/market-overview', { params: refresh ? { refresh: true } : {} })
     ov.value = r.data
   } catch (e) {
+    loadFailed.value = true
+    ov.value = null
     console.warn('market-overview 加载失败', e)
   } finally {
     loading.value = false

@@ -14,7 +14,7 @@ export const modules = [
   ['history', 'trade', '/?page=history', '历史复盘', '回看信号快照和当时的研究依据', ['verify', 'backtest']],
   ['watchlist', 'trade', '/watchlist', '自选股', '管理自选名单、行情与关注信号', ['ai-picks', 'compare', 'terminal']],
   ['a-share', 'market', '/a-share', '市场综合看板', '指数、量能、情绪与市场机会汇总', ['market', 'market-overview', 'lianban']],
-  ['market-overview', 'market', '/market-overview', '大盘仪表盘', '观察整体市场状态和量价风险', ['market', 'sentiment', 'terminal']],
+  ['market-overview', 'market', '/market-overview', '大盘仪表盘', '观察市场情绪、整体市场状态和量价风险', ['market', 'sentiment', 'terminal']],
   ['market', 'market', '/market-hub', '市场总览', '行情、资金流向与行业板块', ['leaders', 'crowding', 'watchlist']],
   ['leaders', 'market', '/sector-leaders', '板块龙头', '从行业强弱定位领涨个股', ['crowding', 'compare', 'watchlist']],
   ['crowding', 'market', '/sector-crowding', '板块拥挤度', '观察板块热度与交易拥挤风险', ['leaders', 'overheat']],
@@ -30,7 +30,7 @@ export const modules = [
   ['ai-picks', 'research', '/ai-picks', 'AI 推荐', '汇总推荐依据、策略与补仓信号', ['verify', 'compare', 'terminal']],
   ['quarterly', 'research', '/quarterly', '季报分析', '研究财务表现、持仓与基本面', ['reports', 'national', 'compare']],
   ['industry', 'research', '/industry-research', '产业链分析', '汇总研报并生成产业链研究看板', ['reports', 'us-map', 'compare']],
-  ['news', 'research', '/cls', '财联社电报', '跟踪实时资讯与市场事件', ['sentiment', 'ai-picks']],
+  ['news', 'research', '/cls', '财联社电报', '跟踪重点新闻、实时资讯与市场事件', ['sentiment', 'ai-picks']],
   ['reports', 'research', '/reports', '研报', '检索、上传与分析研究报告', ['industry', 'quarterly']],
   ['summary', 'research', '/daily-summary', '每日汇总', '汇总当日信息与研究线索', ['daily-report', 'trade-reports']],
   ['blog', 'research', '/blog', '机构荐股', '按机构与来源查看推荐内容', ['verify', 'compare']],
@@ -58,4 +58,17 @@ export function currentModule(route) {
   }
   const aliases = { '/morning': '/report', '/review': '/report', '/verify-detail': '/verify' }
   return modules.find(m => m.to === (aliases[route.path] || route.path))
+}
+
+// Resolve the desk and navigation shortcuts against the same workspace catalog.
+function shortcut(id, short, label, query = '') {
+  const item = modules.find(m => m.id === id && !m.admin)
+  return { path: item.to, to: item.to + query, label: label || item.title, short }
+}
+
+export const researchRoutes = {
+  screen: shortcut('screener', '选股'),
+  quant: shortcut('quant', '量化'),
+  mood: shortcut('market-overview', '情绪', '市场情绪'),
+  news: shortcut('news', '新闻', '重点新闻', '?category=red'),
 }

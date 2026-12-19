@@ -9,13 +9,14 @@
         <div class="cfg-col">
           <div class="cfg-label">策略</div>
           <select class="select-base" v-model="form.strategy">
-            <option v-for="s in strategies" :key="s.module_path" :value="s.module_path">
+            <option disabled value="">请选择可回测策略</option>
+            <option v-for="s in strategies" :key="s.name" :value="s.name">
               {{ s.display_name || s.name }}
             </option>
           </select>
           <div v-if="selectedStrategy" class="strategy-meta">
             <span :class="['badge', catBadge(selectedStrategy.category)]">{{ selectedStrategy.category_label }}</span>
-            <span class="meta-txt">{{ selectedStrategy.suitable }}</span>
+            <span class="meta-txt">{{ selectedStrategy.execution_display || selectedStrategy.suitable }}</span>
           </div>
         </div>
 
@@ -121,7 +122,7 @@
 
         <!-- Run -->
         <div class="cfg-col cfg-run">
-          <button class="btn-primary run-btn" @click="run" :disabled="running">
+          <button class="btn-primary run-btn" @click="run" :disabled="running || !selectedStrategy || !symbolList.length">
             <span v-if="running" class="spinner spinner-sm"></span>
             <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
             {{ running ? '运行中…' : '运行回测' }}
@@ -134,6 +135,27 @@
       </div>
     </div>
 
+    <div v-if="strategyNote" role="status" class="text-2">{{ strategyNote }}</div>
+    <div v-if="symbolList.length > 1 || route.query.symbol || route.query.symbols" class="text-2">
+      对选定股票逐只独立回测，每只使用相同的初始资金。结果仅反映所选交易策略在这些股票上的历史表现，未还原历史选股过程。
+    </div>
+    <div v-if="runs.length" class="batch card">
+      <div class="batch-title">
+        <b>{{ snapshot.label }} · {{ snapshot.start }} 至 {{ snapshot.end }}</b>
+        <span>已结束 {{ runs.filter(r => ['done','error'].includes(r.status)).length }} / {{ runs.length }}</span>
+        <button v-if="running && runs.length > 1" class="btn-ghost" @click="stop">停止后续回测</button>
+      </div>
+      <template v-if="runs.length > 1">
+        <div class="batch-row text-3"><span>股票</span><span>总收益</span><span>最大回撤</span><span>成交</span><span>状态</span></div>
+        <button v-for="(row,index) in runs" :key="row.symbol" class="batch-row" :aria-pressed="index===selected" @click="selected=index">
+          <span>{{ row.symbol }} {{ nameMap[row.symbol] }}</span>
+          <span :class="row.summary?.total_return > 0 ? 'pos' : row.summary?.total_return < 0 ? 'neg' : ''">{{ pct(row.summary?.total_return) }}</span>
+          <span>{{ pct(row.summary?.max_drawdown) }}</span>
+          <span>{{ row.trade_count ?? '—' }}</span>
+          <span>{{ stLabel(row.status) }}</span>
+        </button>
+      </template>
+    </div>
     <!-- ── Results ────────────────────────────────────────────────────── -->
 
     <!-- Empty -->
@@ -156,7 +178,7 @@
       <!-- K-line + signals -->
       <div v-if="klineOpt" class="card chart-wrap">
         <div class="chart-hd">
-          <span class="chart-title">{{ symbolList[0] }} · K线 + 交易信号</span>
+          <span class="chart-title">{{ job.symbol }} · K线 + 交易信号</span>
           <div class="chart-legend">
             <span class="leg"><i class="leg-dot" style="background:#dc2626"></i>开仓买入</span>
             <span class="leg"><i class="leg-dot" style="background:#16a34a"></i>平仓卖出</span>
@@ -169,7 +191,7 @@
       <div v-if="equityOpt" class="card chart-wrap">
         <div class="chart-hd">
           <span class="chart-title">净值曲线</span>
-          <span class="chart-sub">初始 ¥{{ form.capital.toLocaleString() }}</span>
+          <span class="chart-sub">初始 ¥{{ snapshot.capital.toLocaleString() }}</span>
         </div>
         <v-chart :option="equityOpt" autoresize style="height:180px" />
       </div>
@@ -177,7 +199,7 @@
       <!-- Loading -->
       <div v-if="isRunning" class="card info-row">
         <span class="spinner"></span>
-        <span class="text-2">策略计算中，请稍候…</span>
+        <span class="text-2">{{ job.symbol }} · {{ stLabel(job.status) }}…</span>
       </div>
 
       <!-- Report -->
@@ -190,10 +212,7 @@
       <!-- Error -->
       <div v-if="job.status==='error'" class="err-box">
         <div class="err-msg">{{ job.error }}</div>
-        <div v-if="dlMsg" class="dl-msg">
-          <span v-if="downloading" class="spinner spinner-sm"></span>
-          {{ dlMsg }}
-        </div>
+
       </div>
 
     </template>
@@ -203,6 +222,8 @@
 <script setup>
 import VChart from '../charts'
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { backtestRequest, querySymbols, runOne } from '../utils/backtest'
+import { cnDate } from '../utils/research'
 import { useRoute } from 'vue-router'
 import axios from 'axios'
 import { useWatchlistStore } from '../stores/watchlist'
@@ -215,14 +236,16 @@ const wlStore = useWatchlistStore()
 // ── State ─────────────────────────────────────────────────────────────────────
 const strategies  = ref([])
 const running     = ref(false)
-const downloading = ref(false)
-const dlMsg       = ref('')
-const job         = ref(null)
-const extraBars   = ref([])
+const strategyNote = ref('')
+const runs = ref([])
+const selected = ref(0)
+const snapshot = ref(null)
+const job = computed(() => runs.value[selected.value])
+let controller
 const activePreset = ref('1Y')
-let pollTimer = null
 
-const symbolList  = ref(['000001'])
+
+const symbolList = ref(querySymbols(route.query))
 const symQ        = ref('')
 const nameMap     = ref({})
 const localSyms   = ref(new Set())
@@ -309,36 +332,36 @@ function onDocClick(e) {
 function applyPreset(p) {
   const end = new Date(), start = new Date()
   start.setMonth(start.getMonth() - p.m)
-  form.value.start = start.toISOString().slice(0, 10)
-  form.value.end   = end.toISOString().slice(0, 10)
+  form.value.start = cnDate(start)
+  form.value.end   = cnDate(end)
   activePreset.value = p.l
 }
 
-const selectedStrategy = computed(() => strategies.value.find(s => s.module_path === form.value.strategy))
-const isRunning = computed(() => job.value?.status === 'running' || job.value?.status === 'queued')
+const selectedStrategy = computed(() => strategies.value.find(s => s.name === form.value.strategy))
+const isRunning = computed(() => ['queued', 'running', 'downloading'].includes(job.value?.status))
 
 // ── Metrics ───────────────────────────────────────────────────────────────────
+const pct = v => v != null ? (v * 100).toFixed(2) + '%' : '—'
 const metrics = computed(() => {
   const s = job.value?.summary
   if (!s) return []
-  const pct = v => v != null ? (v * 100).toFixed(2) + '%' : '-'
   return [
     { label: '总收益率', value: pct(s.total_return),  cls: s.total_return >= 0 ? 'pos' : 'neg' },
     { label: '最大回撤', value: pct(s.max_drawdown),  cls: 'neg' },
     { label: '夏普比率', value: s.sharpe_ratio?.toFixed(2) ?? '-', cls: '' },
-    { label: '胜率',     value: pct(s.win_rate),      cls: '' },
+    { label: '胜率',     value: job.value.round_trips?.length ? pct(s.win_rate) : '—',      cls: '' },
     { label: '交易次数', value: job.value.trade_count ?? '-', cls: '' },
     { label: '最终净值', value: '¥' + Math.round(s.final_equity || 0).toLocaleString(), cls: '' },
     { label: '均持天数', value: s.avg_hold_days ? s.avg_hold_days + 'd' : '-', cls: '' },
     { label: '最长持仓', value: s.max_hold_days ? s.max_hold_days + 'd' : '-', cls: '' },
-    { label: '最佳单笔', value: s.best_trade_pct != null ? (s.best_trade_pct>0?'+':'') + s.best_trade_pct.toFixed(2)+'%' : '-', cls: s.best_trade_pct > 0 ? 'pos' : '' },
-    { label: '最差单笔', value: s.worst_trade_pct != null ? s.worst_trade_pct.toFixed(2)+'%' : '-', cls: s.worst_trade_pct < 0 ? 'neg' : '' },
+    { label: '最佳单笔', value: job.value.round_trips?.length && s.best_trade_pct != null ? (s.best_trade_pct>0?'+':'') + s.best_trade_pct.toFixed(2)+'%' : '-', cls: s.best_trade_pct > 0 ? 'pos' : '' },
+    { label: '最差单笔', value: job.value.round_trips?.length && s.worst_trade_pct != null ? s.worst_trade_pct.toFixed(2)+'%' : '-', cls: s.worst_trade_pct < 0 ? 'neg' : '' },
   ]
 })
 
 // ── K-line chart ──────────────────────────────────────────────────────────────
 const klineOpt = computed(() => {
-  const bars = job.value?.bars?.length ? job.value.bars : extraBars.value
+  const bars = job.value?.bars
   if (!bars?.length) return null
 
   const dates   = bars.map(b => b.date)
@@ -367,7 +390,7 @@ const klineOpt = computed(() => {
     }
     if (si >= 0 && bars[si]) {
       const sign = rt.pnl_pct >= 0 ? '+' : ''
-      const clr  = rt.pnl_pct >= 0 ? '#16a34a' : '#dc2626'
+      const clr  = rt.pnl_pct >= 0 ? '#dc2626' : '#16a34a'
       markData.push({
         coord: [si, bars[si].high],
         symbol: 'triangle', symbolSize: 14, symbolRotate: 180,
@@ -451,7 +474,7 @@ const klineOpt = computed(() => {
 const equityOpt = computed(() => {
   const ec = job.value?.equity_curve
   if (!ec?.length) return null
-  const initial = form.value.capital
+  const initial = snapshot.value.capital
   const last = ec[ec.length - 1]?.equity ?? initial
   const isPos = last >= initial
   return {
@@ -479,82 +502,64 @@ function stBadge(s) {
   return { done:'badge-green', running:'badge-blue', error:'badge-red', queued:'badge-amber' }[s] || 'badge-gray'
 }
 function stLabel(s) {
-  return { done:'完成', running:'运行中', error:'失败', queued:'排队' }[s] || s
+  return { done:'完成', running:'运行中', error:'失败', queued:'排队', downloading:'下载数据', stopped:'已停止' }[s] || s
 }
 
 // ── Actions ───────────────────────────────────────────────────────────────────
-async function downloadAndRetry() {
-  downloading.value = true; dlMsg.value = '正在下载数据…'
-  try {
-    const sym = symbolList.value[0]
-    const res = await axios.post('/api/market/download', { symbol: sym, start: form.value.start, end: form.value.end })
-    dlMsg.value = `下载完成 ${res.data.bars} 条，重新运行…`
-    await run()
-  } catch (e) {
-    dlMsg.value = '下载失败: ' + (e.response?.data?.detail || e.message)
+function stop() {
+  controller?.abort()
+  for (const row of runs.value) {
+    if (!['done', 'error'].includes(row.status)) row.status = 'stopped'
   }
-  downloading.value = false
-}
-
-async function fetchExtraBars() {
-  try {
-    const sym = symbolList.value[0]
-    const res = await axios.get(`/api/market/bars/${sym}`, { params: { start: form.value.start, end: form.value.end } })
-    extraBars.value = (res.data.bars || []).map(b => ({
-      date: (b.datetime || b.date || '').slice(0, 10),
-      open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume,
-    }))
-  } catch {}
 }
 
 async function run() {
-  if (running.value || !symbolList.value.length) return
-  running.value = true; job.value = null; extraBars.value = []; dlMsg.value = ''
-  clearInterval(pollTimer)
-  try {
-    const res = await axios.post('/api/backtest/run', {
-      strategy: form.value.strategy,
-      symbols: symbolList.value,
-      start: form.value.start, end: form.value.end,
-      initial_capital: form.value.capital, enable_risk: form.value.enable_risk,
-      params: { symbol: symbolList.value[0] },
-    })
-    job.value = res.data
-    pollTimer = setInterval(poll, 1500)
-  } catch (e) {
-    running.value = false
-    await alert('提交失败: ' + (e.response?.data?.detail || e.message))
+  if (running.value || !symbolList.value.length || !selectedStrategy.value) return
+  const config = { ...form.value }
+  if (!config.start || !config.end || config.start >= config.end || !(config.capital > 0)) {
+    await alert('请选择有效的起止日期和正数初始资金')
+    return
   }
-}
-
-async function poll() {
-  if (!job.value) return
+  const strategy = selectedStrategy.value
+  snapshot.value = { ...config, label: strategy.display_name || strategy.name }
+  selected.value = 0
+  runs.value = symbolList.value.map(symbol => ({ symbol, status: 'queued' }))
+  controller = new AbortController()
+  const { signal } = controller
+  running.value = true
   try {
-    const res = await axios.get(`/api/backtest/${job.value.job_id}`)
-    job.value = res.data
-    if (res.data.status === 'error' && res.data.error?.includes('No bar data')) {
-      clearInterval(pollTimer); running.value = false
-      await downloadAndRetry()
-    } else if (['done', 'error'].includes(res.data.status)) {
-      clearInterval(pollTimer); running.value = false
-      if (res.data.status === 'done' && !res.data.bars?.length) fetchExtraBars()
+    for (const row of runs.value) {
+      if (signal.aborted) break
+      const request = backtestRequest(config, strategy, row.symbol)
+      try {
+        const result = await runOne(axios, request, signal, update => Object.assign(row, update))
+        if (!signal.aborted) Object.assign(row, result)
+      } catch (e) {
+        if (signal.aborted) break
+        row.status = 'error'
+        row.error = e.response?.data?.detail || e.message
+      }
     }
-  } catch {}
+  } finally {
+    running.value = false
+  }
 }
 
 onMounted(async () => {
   applyPreset({ l: '1Y', m: 12 })
   document.addEventListener('click', onDocClick)
 
-  const symParam = route.query.symbols || route.query.symbol
-  if (symParam) symbolList.value = symParam.split(',').map(s => s.trim()).filter(Boolean)
-
   try {
-    const res = await axios.get('/api/strategy/')
-    strategies.value = res.data
-    const match = route.query.strategy ? res.data.find(s => s.module_path === route.query.strategy) : null
-    form.value.strategy = match?.module_path || res.data[0]?.module_path || ''
-  } catch {}
+    const { data } = await axios.get('/api/strategy/')
+    strategies.value = data.filter(s => s.has_backtest && s.module_path && !s.error)
+    const key = route.query.strategy
+    const match = strategies.value.find(s => s.name === key || s.module_path === key)
+    if (key && !match) strategyNote.value = '原策略没有可用的回测实现，请另选交易策略。'
+    form.value.strategy = (key ? match : strategies.value[0])?.name || ''
+    if (!strategies.value.length) strategyNote.value = '暂无可回测的交易策略。'
+  } catch {
+    strategyNote.value = '策略加载失败，请刷新后重试。'
+  }
 
   try { nameMap.value = (await axios.get('/api/market/meta/names')).data.names || {} } catch {}
   try { localSyms.value = new Set((await axios.get('/api/market/symbols')).data.symbols || []) } catch {}
@@ -573,12 +578,20 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  clearInterval(pollTimer)
+  stop()
   document.removeEventListener('click', onDocClick)
 })
 </script>
 
 <style scoped>
+.batch {padding:14px;overflow-x:auto}
+.batch-title {display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;margin-bottom:6px}
+.batch-row {display:grid;grid-template-columns:2fr 1fr 1fr .7fr 1fr;gap:10px;width:100%;min-width:440px;padding:8px;text-align:right;font-size:13px}
+.batch-row span:first-child {text-align:left}
+button.batch-row {background:none;color:var(--text-1);border:none;border-top:1px solid var(--border);min-height:44px;cursor:pointer}
+button.batch-row:hover,button.batch-row[aria-pressed=true] {background:var(--accent-dim)}
+.batch-row .pos {color:#dc2626}
+.batch-row .neg {color:#15803d}
 .bt-view { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
 
 /* Config card */
@@ -718,7 +731,15 @@ onUnmounted(() => {
   .metrics-row { grid-template-columns: repeat(5, 1fr); }
 }
 @media (max-width: 768px) {
-  .bt-view { padding: 12px; }
+  .batch {padding:14px;overflow-x:auto}
+.batch-title {display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;margin-bottom:6px}
+.batch-row {display:grid;grid-template-columns:2fr 1fr 1fr .7fr 1fr;gap:10px;width:100%;min-width:440px;padding:8px;text-align:right;font-size:13px}
+.batch-row span:first-child {text-align:left}
+button.batch-row {background:none;color:var(--text-1);border:none;border-top:1px solid var(--border);min-height:44px;cursor:pointer}
+button.batch-row:hover,button.batch-row[aria-pressed=true] {background:var(--accent-dim)}
+.batch-row .pos {color:#dc2626}
+.batch-row .neg {color:#15803d}
+.bt-view { padding: 12px; }
   .cfg-grid { grid-template-columns: 1fr 1fr; }
   .cfg-col:nth-child(1), .cfg-col:nth-child(2) { grid-column: 1 / -1; }
   .metrics-row { grid-template-columns: repeat(3, 1fr); }

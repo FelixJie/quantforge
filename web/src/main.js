@@ -6,10 +6,9 @@ import axios from 'axios'
 import './assets/global.css'
 
 import App from './App.vue'
-// 首屏两页同步加载(登录/首页),其余路由全部懒加载切 chunk,
-// 缩小首包体积(ECharts 等重依赖只在用到的页面才下载)。
+// 仅同步加载登录页，行情看板按需加载。
 import AuthView from './views/AuthView.vue'
-import Dashboard from './views/Dashboard.vue'
+const Dashboard = () => import('./views/Dashboard.vue')
 import { useAuthStore } from './stores/auth'
 import { currentModule } from './investment/modules'
 

@@ -180,13 +180,13 @@ class BacktestEngine:
             while await event_engine.process_one():
                 pass
 
-            # Record daily equity
+            # The last bar of the day includes all symbols marked to their closes.
+            point = {"date": bar.datetime, "equity": ctx.get_account().balance}
             if bar_date != prev_date:
-                account = ctx.get_account()
-                equity_curve.append(
-                    {"date": bar.datetime, "equity": account.balance}
-                )
+                equity_curve.append(point)
                 prev_date = bar_date
+            else:
+                equity_curve[-1] = point
 
         await strategy.on_stop()
 

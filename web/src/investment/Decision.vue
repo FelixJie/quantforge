@@ -51,6 +51,7 @@ defineEmits(['track','snapshot'])
     <small>{{card.strategy}} <template v-if="card.data_version"><br>数据版本 {{card.data_version}} · 双边费用及滑点假设 {{card.cost_bps}} bp</template></small>
     <p v-for="r in card.results" :key="r.horizon">{{r.horizon}} 日{{r.direction===-1?'退出相对继续持有的净差额':'净方向变动'}} {{pct(r.net)}} · 相对同向上证指数 {{pct(r.excess)}} · 最大回撤 {{pct(r.drawdown)}}</p>
     <div class="st-actions" v-if="!historical">
+      <router-link class="st-btn" :to="{path:'/backtest',query:{symbol:card.symbol}}">策略回测</router-link>
       <button v-if="card.id" class="st-btn" @click="$emit('snapshot',card.id)">上次判断快照 #{{card.id}}</button>
       <button v-if="!card.holding" class="st-btn primary" @click="$emit('track',card.symbol)">录入已持有股票</button>
     </div>

@@ -28,6 +28,6 @@ def is_a_share_trading_day(day: _dt.date | _dt.datetime | str) -> bool:
             day = day.date()
         session = pd.Timestamp(day).normalize()
         return bool(_xshg_calendar().is_session(session))
-    except (ImportError, TypeError, ValueError, KeyError) as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.error(f"quant.calendar: XSHG calendar unavailable for {day!r}: {exc}")
         return False

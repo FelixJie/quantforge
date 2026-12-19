@@ -49,7 +49,8 @@ class NoRedirect(HTTPRedirectHandler):
 def fetch(path,port=80):
     op=build_opener(ProxyHandler({}),NoRedirect())
     url='http://127.0.0.1:'+str(port)+path
-    with op.open(Request(url,headers={'Host':TARGET,'Cache-Control':'no-cache'}),timeout=4) as r:
+    print('本机检查 '+url,flush=True)
+    with op.open(Request(url,headers={'Host':TARGET,'Cache-Control':'no-cache'}),timeout=12) as r:
         require(r.status==200,'HTTP 检查失败')
         return r.read(12*1024*1024)
 
@@ -100,21 +101,21 @@ if bad: sys.exit('缺失或版本不符：'+', '.join(bad))
                    input=project,cwd=str(BASE),check=True,timeout=45)
 
 def remote(url,limit):
-    request=Request(url,headers={'User-Agent':'QuantForge-Deployment/1.0'})
-    with urlopen(request,timeout=25) as response:
-        require(response.geturl()==url and response.status==200,'GitHub 响应异常')
-        data=response.read(limit+1)
+    step=url.split('?')[0].split('/')[-1]
+    print('GitHub 请求：'+step,flush=True)
+    try:
+        data=subprocess.check_output(['curl','-q','-4','-fsS','--proto','=https',
+              '--retry','2','--retry-delay','3','--connect-timeout','12',
+              '--max-time','90','--max-filesize',str(limit),
+              '-H','Accept: application/vnd.github.raw+json',url],timeout=285)
         require(len(data)<=limit,'远端文件过大')
         return data
+    except Exception as exc:
+        raise RuntimeError('GitHub 请求失败 '+step+' '+str(exc)) from exc
 
 def release():
-    api='https://api.github.com/repos/'+REPO+'/git/ref/heads/'+BRANCH
-    ref=json.loads(remote(api,32768))
-    sha=ref['object']['sha']
-    require(ref['ref']=='refs/heads/'+BRANCH and ref['object']['type']=='commit'
-            and re.fullmatch('[a-f0-9]{40}',sha),'发布分支引用异常')
-    base='https://raw.githubusercontent.com/'+REPO+'/'+sha+'/'
-    meta=json.loads(remote(base+'release.json',4096))
+    base='https://api.github.com/repos/'+REPO+'/contents/{0}?ref='+BRANCH
+    meta=json.loads(remote(base.format('release.json'),4096))
     if meta=={'format':1,'sequence':0,'state':'waiting-for-approval'}:
         return meta,base
     require(meta['format']==1 and type(meta['sequence']) is int and 0<meta['sequence']<10**9
@@ -246,7 +247,7 @@ def sync(check_only=False):
     previous=health()
     require(previous==(BASE/'web/dist/index.html').read_bytes(),'站点主页与 /opt/quantforge 不匹配。')
     require(shutil.disk_usage(str(BASE)).free>180*1024**2,'可用空间低于 180 MiB。')
-    files,project=unpack(remote(url+'app.zip',24*1024**2),meta)
+    files,project=unpack(remote(url.format('app.zip'),24*1024**2),meta)
     dependencies(user,project)
     print('服务、依赖和发布包检查通过：',meta['source'],flush=True)
     if check_only:

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as _dt
+import math
 import os
 
 from loguru import logger
@@ -27,27 +28,51 @@ from quantforge.data.storage import db_cache
 
 # ──────────────────────────── 配置 ────────────────────────────
 
-def _cfg(key: str, default: str) -> str:
-    return os.environ.get(key, default)
-
-def _cfg_float(key: str, default: float) -> float:
-    try:
-        return float(os.environ.get(key, str(default)))
-    except (TypeError, ValueError):
+def _safe_int(key: str, default: int, minimum: int, maximum: int) -> int:
+    """读取有界整数配置；非法值回退到安全默认值。"""
+    raw = os.environ.get(key)
+    if raw is None:
         return default
-
-def _cfg_int(key: str, default: int) -> int:
     try:
-        return int(os.environ.get(key, str(default)))
+        value = int(raw)
     except (TypeError, ValueError):
+        logger.warning(f"quant.live: invalid {key}={raw!r}; using safe default {default}")
         return default
+    if not minimum <= value <= maximum:
+        logger.warning(
+            f"quant.live: {key}={value} outside [{minimum}, {maximum}]; "
+            f"using safe default {default}"
+        )
+        return default
+    return value
 
-POLL_SEC = _cfg_int("QF_QUANT_POLL_SEC", 60)
-DEFAULT_CAPITAL = _cfg_float("QF_QUANT_PAPER_CAPITAL", 1_000_000.0)
-RISK_PCT = _cfg_float("QF_QUANT_RISK_PCT", 0.01)
-# 持仓数上限:0=不限(默认,持续累积直至现金耗尽);单票市值上限 1.0=100%(不限)。
-MAX_POSITIONS = _cfg_int("QF_QUANT_MAX_POSITIONS", 0)
-MAX_POS_PCT = _cfg_float("QF_QUANT_MAX_POS_PCT", 1.0)
+
+def _safe_float(key: str, default: float, minimum: float, maximum: float) -> float:
+    """读取有限且有界的浮点配置；NaN/Inf/越界值均回退到安全默认值。"""
+    raw = os.environ.get(key)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        logger.warning(f"quant.live: invalid {key}={raw!r}; using safe default {default}")
+        return default
+    if not math.isfinite(value) or not minimum <= value <= maximum:
+        logger.warning(
+            f"quant.live: {key}={raw!r} outside [{minimum}, {maximum}]; "
+            f"using safe default {default}"
+        )
+        return default
+    return value
+
+
+POLL_SEC = _safe_int("QF_QUANT_POLL_SEC", 60, 5, 3600)
+DEFAULT_CAPITAL = _safe_float("QF_QUANT_PAPER_CAPITAL", 1_000_000.0, 1_000.0, 1e12)
+RISK_PCT = _safe_float("QF_QUANT_RISK_PCT", 0.01, 0.0001, 0.05)
+# 安全默认最多 10 只；显式配置范围 1-100，不再允许 0 表示无限持仓。
+MAX_POSITIONS = _safe_int("QF_QUANT_MAX_POSITIONS", 10, 1, 100)
+# 单票市值上限默认 10%；显式配置可在 1%-100% 之间调整。
+MAX_POS_PCT = _safe_float("QF_QUANT_MAX_POS_PCT", 0.10, 0.01, 1.0)
 
 
 # ──────────────────────────── 时段 ────────────────────────────

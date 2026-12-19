@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import datetime as _dt
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -37,12 +38,17 @@ from quantforge.quant.pipeline import (
 router = APIRouter(prefix="/quant", tags=["quant"])
 
 _TTL = 7 * 86400
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def _today_cn() -> _dt.date:
+    return _dt.datetime.now(_SHANGHAI).date()
 
 
 @router.get("/status")
 async def get_status(date: str | None = None) -> dict:
     """当日流水线状态。未传 date 则取今天;没跑过返回 pending。"""
-    date_str = date or _dt.date.today().isoformat()
+    date_str = date or _today_cn().isoformat()
     status = _load_status(date_str)
     if not status:
         return {"date": date_str, "stage": "pending", "pending": True}
@@ -52,7 +58,7 @@ async def get_status(date: str | None = None) -> dict:
 @router.get("/candidates")
 async def get_candidates(date: str | None = None) -> dict:
     """当日融合排序候选(TopN)。"""
-    date_str = date or _dt.date.today().isoformat()
+    date_str = date or _today_cn().isoformat()
     ranked = db_cache.get(_candidates_key(date_str), _TTL)
     if ranked is None:
         return {"date": date_str, "candidates": [], "pending": True}
@@ -62,7 +68,7 @@ async def get_candidates(date: str | None = None) -> dict:
 @router.get("/report")
 async def get_report(date: str | None = None) -> dict:
     """当日统一日报。没生成完返回 pending + 状态。"""
-    date_str = date or _dt.date.today().isoformat()
+    date_str = date or _today_cn().isoformat()
     report = db_cache.get(_report_key(date_str), _TTL)
     if report is None:
         status = _load_status(date_str) or {}
@@ -78,7 +84,7 @@ async def get_history(days: int = Query(30, ge=1, le=90)) -> dict:
     - 近 ``days`` 天每日状态/候选数(从 cache_entries 读,缺失跳过)。
     """
     out_days: list[dict] = []
-    today = _dt.date.today()
+    today = _today_cn()
     for i in range(days):
         d = (today - _dt.timedelta(days=i)).isoformat()
         status = _load_status(d)
@@ -112,7 +118,7 @@ async def trigger_run(
     _: dict = Depends(get_current_user),
 ) -> dict:
     """手动触发当日流水线(需登录)。默认 force=True(覆盖重跑)。"""
-    date_str = date or _dt.date.today().isoformat()
+    date_str = date or _today_cn().isoformat()
     # 后台跑,立即返回"已接受";前端轮询 /status
     asyncio.create_task(run_once(date_str, force=force))
     return {"accepted": True, "date": date_str, "note": "poll /api/quant/status for progress"}
@@ -130,11 +136,9 @@ def _hold_prices(state: dict, extra: list[str] | None = None) -> dict[str, float
     if not codes:
         return {}
     quotes = db_cache.quote_get_many(list(codes)) or {}
-    prices = {}
-    for code, q in quotes.items():
-        if q and isinstance(q, dict) and q.get("price"):
-            prices[code] = float(q["price"])
-    return prices
+    # API 汇总与实时决策必须共用同一行情有效性规则，避免前端展示过期估值。
+    from quantforge.quant.live import _fresh_quote_prices
+    return _fresh_quote_prices(quotes)
 
 
 @router.get("/paper/summary")

@@ -81,6 +81,11 @@ MAX_QUOTE_AGE_SEC = _safe_int("QF_QUANT_MAX_QUOTE_AGE_SEC", 180, 30, 1800)
 QUOTE_FUTURE_TOLERANCE_SEC = 30
 
 
+def _kill_switch_enabled() -> bool:
+    """动态读取紧急禁开仓开关；无需重启即可生效。"""
+    return os.getenv("QF_QUANT_KILL_SWITCH", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
 # ──────────────────────────── 时段 ────────────────────────────
 
 def _now() -> _dt.datetime:
@@ -224,6 +229,8 @@ def step_once(open_allowed: bool | None = None) -> dict:
         n_pos = len(held_codes)
         missing_held_quotes = held_codes - prices.keys()
         halt_reason = state.get("risk_halt")
+        if not halt_reason and _kill_switch_enabled():
+            halt_reason = "operator_kill_switch"
         if not halt_reason and missing_held_quotes:
             halt_reason = "missing_or_stale_held_quotes"
         if not halt_reason:
@@ -291,9 +298,11 @@ def _risk_halt_reason(state: dict, prices: dict[str, float]) -> str | None:
     snapshots = _paper.load_snapshots() or []
     prior = [s for s in snapshots if s.get("date", "") < today and s.get("equity")]
     initial = float(state.get("initial_capital") or DEFAULT_CAPITAL)
-    day_start = float(max(prior, key=lambda s: s["date"])["equity"]) if prior else initial
+    started_today = str(state.get("started_at") or "").[:10] == today
+    day_start = (float(max(prior, key=lambda s: s["date"])["equity"])
+                 if prior else (initial if started_today else None))
     peak = max([initial] + [float(s.get("equity") or 0) for s in snapshots])
-    if day_start > 0 and current_equity <= day_start * (1 - MAX_DAILY_LOSS_PCT):
+    if day_start and day_start > 0 and current_equity <= day_start * (1 - MAX_DAILY_LOSS_PCT):
         loss_pct = (day_start - current_equity) / day_start
         return f"daily_loss_limit:{loss_pct:.2%}"
     if peak > 0 and current_equity <= peak * (1 - MAX_DRAWDOWN_PCT):

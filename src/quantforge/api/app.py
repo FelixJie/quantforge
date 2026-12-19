@@ -38,15 +38,16 @@ def _load_dotenv() -> None:
 
 _load_dotenv()
 
-from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+# These imports must follow dotenv loading: route modules read env at import time.
+from fastapi import FastAPI, Request  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
 
-from quantforge.api.routes import (
+from quantforge.api.routes import (  # noqa: E402
     ai_picks, auth, backtest, capital_flow, market, news,
     research, screener, sector, signal_hub, strategy, strategy_editor, system,
 )
-from quantforge.api.routes import (
+from quantforge.api.routes import (  # noqa: E402
     llm_stats, notification, predictions, yaml_strategy, stock_analysis,
     watchlist, alert, stock_data, blog, fenchuan, chat, home, admin,
     stock_compare, morning, review, price_surge, feishu, quarterly, trend,

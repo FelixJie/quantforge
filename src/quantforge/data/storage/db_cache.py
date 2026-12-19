@@ -64,6 +64,7 @@ Only the Python standard library (``sqlite3``) is required — no extra deps.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -1226,10 +1227,28 @@ def audit_quant_order_events() -> dict:
         """
     ).fetchone()
     report = dict(counts)
+    payload_mismatches = 0
+    order_rows = conn.execute(
+        "SELECT request_hash, event_payload FROM quant_order_events "
+        "WHERE event_type='order'"
+    ).fetchall()
+    for row in order_rows:
+        try:
+            payload = json.loads(row["event_payload"])
+            canonical = json.dumps(
+                payload, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), default=str,
+            ).encode("utf-8")
+            if hashlib.sha256(canonical).hexdigest() != row["request_hash"]:
+                payload_mismatches += 1
+        except (TypeError, ValueError):
+            payload_mismatches += 1
+    report["payload_mismatches"] = payload_mismatches
     report["ok"] = (
         report["missing_events"] == 0
         and report["orphan_events"] == 0
         and report["mismatches"] == 0
+        and report["payload_mismatches"] == 0
         and report["event_count"] == report["idempotency_count"]
     )
     return report

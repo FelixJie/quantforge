@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [master]
     paths:
+      - "src/quantforge/api/app.py"
       - "src/quantforge/api/routes/quant_pipeline.py"
       - "src/quantforge/quant/live.py"
       - "src/quantforge/quant/calendar.py"
@@ -20,7 +21,9 @@ on:
   push:
     branches: [master, "codex/**"]
     paths:
-      - "tests/unit/test_quant_calendar.py"
+      - "src/quantforge/api/app.py"
+      - "src/quantforge/data/storage/db_cache.py"
+      - "tests/unit/test_db_cache_atomic.py"
       - "src/quantforge/quant/pipeline.py"
       - "src/quantforge/quant/calendar.py"
       - "src/quantforge/quant/live.py"

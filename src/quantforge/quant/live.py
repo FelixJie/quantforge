@@ -347,6 +347,12 @@ def _snapshot_if_due() -> None:
     if not state or state.get("status") != "running":
         return
     prices = _hold_prices(state)
+    missing = set(state.get("positions", {})) - prices.keys()
+    if missing:
+        logger.warning(
+            f"quant.live: skip daily snapshot; missing/stale quotes for {len(missing)} holdings"
+        )
+        return
     _paper.maybe_daily_snapshot(state, prices)
 
 

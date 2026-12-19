@@ -2,6 +2,8 @@
 
 import datetime as _dt
 
+import pytest
+
 from quantforge.quant.calendar import is_a_share_trading_day
 from quantforge.quant import live as ql
 from quantforge.quant import pipeline as qp
@@ -36,9 +38,6 @@ def test_live_loop_rejects_exchange_holiday_even_during_market_hours():
 def test_live_loop_accepts_regular_exchange_session():
     session = _dt.datetime(2026, 12, 18, 10, 0)
     assert ql.is_market_open(session) is True
-
-
-import pytest
 
 
 @pytest.mark.asyncio

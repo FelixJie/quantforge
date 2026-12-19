@@ -570,3 +570,41 @@ def test_sell_fails_closed_on_corrupt_lot_without_mutation():
     assert state["cash"] == before_cash
     assert state["positions"]["600519"]["volume"] == before_volume
     assert state["positions"]["600519"]["lots"] == before_lots
+
+
+def test_portfolio_audit_reports_lot_volume_and_average_cost_drift():
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.0, "target": 12.0}, volume=200,
+    )
+    pos = state["positions"]["600519"]
+    pos["lots"][0]["volume"] = 100
+    pos["lots"][0]["price"] = 9.0
+    pos["avg_price"] = 11.0
+
+    issues = P.audit_portfolio(state)
+
+    assert "600519:lot_volume_mismatch" in issues
+    assert "600519:average_cost_mismatch" in issues
+
+
+def test_live_opening_is_halted_when_portfolio_ledger_is_corrupt(monkeypatch):
+    state = {
+        "status": "running",
+        "cash": 100_000,
+        "positions": {"600519": {"volume": 100, "avg_price": 10.0, "lots": []}},
+    }
+    monkeypatch.setattr(L._paper, "load_portfolio", lambda: state)
+    monkeypatch.setattr(L, "_load_candidates", lambda: [{"code": "000001"}])
+    monkeypatch.setattr(L, "is_market_open", lambda: True)
+    monkeypatch.setattr(L.db_cache, "quote_get_many", lambda _codes: {})
+    monkeypatch.setattr(L._paper, "audit_portfolio", lambda _state: ["600519:missing_lots"])
+    saved = []
+    monkeypatch.setattr(L._paper, "save_portfolio", lambda _state: saved.append(True))
+
+    result = L.step_once(open_allowed=True)
+
+    assert result["risk_halt"] == "ledger_integrity:600519:missing_lots"
+    assert state["risk_halt"] == result["risk_halt"]
+    assert saved == [True]

@@ -240,6 +240,12 @@ def step_once(open_allowed: bool | None = None) -> dict:
         n_pos = len(held_codes)
         missing_held_quotes = held_codes - prices.keys()
         halt_reason = state.get("risk_halt")
+        ledger_issues = _paper.audit_portfolio(state)
+        if not halt_reason and ledger_issues:
+            halt_reason = "ledger_integrity:" + ",".join(ledger_issues)
+            state["risk_halt"] = halt_reason
+            _paper.save_portfolio(state)
+            logger.error(f"quant.live: ledger integrity halt activated: {ledger_issues}")
         if not halt_reason and _kill_switch_enabled():
             halt_reason = "operator_kill_switch"
         if not halt_reason and missing_held_quotes:

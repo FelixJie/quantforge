@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 from quantforge.api.routes.auth import get_current_user
 from quantforge.data.storage import db_cache
 from quantforge.quant.pipeline import (
-    run_once, _load_status, _candidates_key, _report_key, _status_key,
+    run_once, _load_status, _candidates_key, _report_key,
 )
 
 router = APIRouter(prefix="/quant", tags=["quant"])

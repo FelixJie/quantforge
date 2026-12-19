@@ -423,6 +423,56 @@ def execute_sell(
     return trade
 
 
+def audit_portfolio(state: dict, *, tolerance: float = 0.01) -> list[str]:
+    """只读检查账本关键不变量；返回问题列表，不自动篡改持仓或流水。"""
+    issues: list[str] = []
+    try:
+        cash = float(state.get("cash"))
+        if not math.isfinite(cash) or cash < 0:
+            issues.append("invalid_cash")
+    except (TypeError, ValueError, OverflowError):
+        issues.append("invalid_cash")
+
+    positions = state.get("positions")
+    if not isinstance(positions, dict):
+        return issues + ["invalid_positions_container"]
+
+    for code, pos in positions.items():
+        if not isinstance(pos, dict):
+            issues.append(f"{code}:invalid_position")
+            continue
+        try:
+            volume = int(pos.get("volume", 0))
+            avg_price = float(pos.get("avg_price"))
+            lots = pos.get("lots")
+            if volume <= 0 or volume % LOT:
+                issues.append(f"{code}:invalid_position_volume")
+            if not math.isfinite(avg_price) or avg_price <= 0:
+                issues.append(f"{code}:invalid_average_price")
+            if not isinstance(lots, list) or not lots:
+                issues.append(f"{code}:missing_lots")
+                continue
+            lot_volume = 0
+            lot_cost = 0.0
+            for lot in lots:
+                lv = int(lot.get("volume", 0))
+                lp = float(lot.get("price"))
+                if lv <= 0 or lv % LOT or not _finite_positive(lp):
+                    issues.append(f"{code}:invalid_lot")
+                    continue
+                if not lot.get("date"):
+                    issues.append(f"{code}:missing_lot_date")
+                lot_volume += lv
+                lot_cost += lv * lp
+            if lot_volume != volume:
+                issues.append(f"{code}:lot_volume_mismatch")
+            if lot_volume and abs(lot_cost / lot_volume - avg_price) > tolerance:
+                issues.append(f"{code}:average_cost_mismatch")
+        except (TypeError, ValueError, OverflowError, AttributeError):
+            issues.append(f"{code}:malformed_position")
+    return issues
+
+
 # ──────────────────────────── 汇总 ────────────────────────────
 
 def summary(state: dict, prices: dict[str, float]) -> dict:

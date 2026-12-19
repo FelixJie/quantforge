@@ -1,0 +1,43 @@
+name: QuantForge P0 risk tests
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - "src/quantforge/quant/live.py"
+      - "src/quantforge/quant/paper.py"
+      - "tests/unit/test_quant_paper.py"
+      - "pyproject.toml"
+      - ".github/workflows/quant-p0-tests.yml"
+  push:
+    branches: [master]
+    paths:
+      - "src/quantforge/quant/live.py"
+      - "src/quantforge/quant/paper.py"
+      - "tests/unit/test_quant_paper.py"
+      - "pyproject.toml"
+      - ".github/workflows/quant-p0-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  quant-p0:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install project and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Lint changed Python files
+        run: |
+          ruff check src/quantforge/quant/live.py tests/unit/test_quant_paper.py
+      - name: Run virtual portfolio and live risk tests
+        run: |
+          pytest -q tests/unit/test_quant_paper.py

@@ -483,3 +483,71 @@ def test_live_daily_snapshot_skips_when_any_holding_quote_is_missing(monkeypatch
     monkeypatch.setattr(P, "maybe_daily_snapshot", lambda *_args: called.append(True))
     L._snapshot_if_due()
     assert called == []
+
+
+# ──────────────────────────── execution input validation ────────────────────────────
+
+@pytest.mark.parametrize("bad_volume", [-100, 0, 100.5, True])
+def test_execute_sell_rejects_invalid_volume_without_mutating_position(bad_volume):
+    state = P.init_portfolio(100_000)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.4, "target": 11.2}, volume=300,
+    )
+    _unfreeze(state, "600519")
+    before = {
+        "volume": state["positions"]["600519"]["volume"],
+        "cash": state["cash"],
+        "lots": [dict(lot) for lot in state["positions"]["600519"]["lots"]],
+        "trades": len(P.load_trades()),
+    }
+
+    assert P.execute_sell(state, "600519", 11.0, volume=bad_volume) is None
+    assert state["positions"]["600519"]["volume"] == before["volume"]
+    assert state["cash"] == before["cash"]
+    assert state["positions"]["600519"]["lots"] == before["lots"]
+    assert len(P.load_trades()) == before["trades"]
+
+
+@pytest.mark.parametrize("bad_volume", [-100, 0, 100.5, True])
+def test_execute_buy_rejects_invalid_volume_without_mutating_portfolio(bad_volume):
+    state = P.init_portfolio(100_000)
+    before_cash = state["cash"]
+
+    trade = P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.4, "target": 11.2}, volume=bad_volume,
+    )
+
+    assert trade is None
+    assert state["cash"] == before_cash
+    assert state["positions"] == {}
+    assert P.load_trades() == []
+
+
+def test_paper_trade_date_uses_shanghai_timezone(monkeypatch):
+    shanghai_midnight = _dt.datetime(
+        2026, 12, 19, 0, 30, tzinfo=P._SHANGHAI
+    )
+    monkeypatch.setattr(P, "_now_cn", lambda: shanghai_midnight)
+    assert P._today_cn() == "2026-12-19"
+
+
+def test_t1_sellability_uses_shanghai_trade_date(monkeypatch):
+    state = P.init_portfolio(100_000)
+    shanghai_now = _dt.datetime(2026, 12, 19, 0, 30, tzinfo=P._SHANGHAI)
+    monkeypatch.setattr(P, "_now_cn", lambda: shanghai_now)
+    P.execute_buy(
+        state, "600519", "贵州茅台", 10.0,
+        {"buy": 10.0, "stop": 9.4, "target": 11.2}, volume=100,
+    )
+    assert state["positions"]["600519"]["lots"][0]["date"] == "2026-12-19"
+    assert P.execute_sell(state, "600519", 11.0) is None
+
+    monkeypatch.setattr(
+        P, "_now_cn",
+        lambda: _dt.datetime(2026, 12, 20, 0, 30, tzinfo=P._SHANGHAI),
+    )
+    trade = P.execute_sell(state, "600519", 11.0)
+    assert trade is not None
+    assert trade["date"] == "2026-12-20"

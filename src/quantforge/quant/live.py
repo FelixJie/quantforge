@@ -73,6 +73,12 @@ RISK_PCT = _safe_float("QF_QUANT_RISK_PCT", 0.01, 0.0001, 0.05)
 MAX_POSITIONS = _safe_int("QF_QUANT_MAX_POSITIONS", 10, 1, 100)
 # 单票市值上限默认 10%；显式配置可在 1%-100% 之间调整。
 MAX_POS_PCT = _safe_float("QF_QUANT_MAX_POS_PCT", 0.10, 0.01, 1.0)
+# 组合级保护：总持仓市值不超过权益 60%，单日亏损 3%/历史峰值回撤 15% 触发开仓熔断。
+MAX_TOTAL_POS_PCT = _safe_float("QF_QUANT_MAX_TOTAL_POS_PCT", 0.60, 0.10, 1.0)
+MAX_DAILY_LOSS_PCT = _safe_float("QF_QUANT_MAX_DAILY_LOSS_PCT", 0.03, 0.005, 0.20)
+MAX_DRAWDOWN_PCT = _safe_float("QF_QUANT_MAX_DRAWDOWN_PCT", 0.15, 0.02, 0.50)
+MAX_QUOTE_AGE_SEC = _safe_int("QF_QUANT_MAX_QUOTE_AGE_SEC", 180, 30, 1800)
+QUOTE_FUTURE_TOLERANCE_SEC = 30
 
 
 # ──────────────────────────── 时段 ────────────────────────────
@@ -89,18 +95,37 @@ def is_market_open(now: _dt.datetime | None = None) -> bool:
     return (_dt.time(9, 25) <= t <= _dt.time(11, 30)) or \
            (_dt.time(13, 0) <= t <= _dt.time(15, 0))
 
+def _fresh_quote_prices(quotes: dict, now: _dt.datetime | None = None) -> dict[str, float]:
+    """只接受时间戳新鲜、价格有限且为正数的行情快照。"""
+    now = now or _now()
+    prices: dict[str, float] = {}
+    for code, quote in (quotes or {}).items():
+        if not isinstance(quote, dict):
+            continue
+        try:
+            price = float(quote.get("price"))
+            updated = _dt.datetime.fromisoformat(str(quote.get("updated_at") or ""))
+            if updated.tzinfo is not None:
+                updated = updated.astimezone().replace(tzinfo=None)
+            age = (now - updated).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(price) or price <= 0:
+            continue
+        if age < -QUOTE_FUTURE_TOLERANCE_SEC or age > MAX_QUOTE_AGE_SEC:
+            continue
+        prices[str(code)] = price
+    return prices
+
+
 def _hold_prices(state: dict) -> dict[str, float]:
-    """读持仓的实时价(快照表)。"""
+    """读取持仓实时价；过期/无时间戳行情不参与估值。"""
     codes = set(state.get("positions", {}).keys())
     codes.discard(None)
     if not codes:
         return {}
     quotes = db_cache.quote_get_many(list(codes)) or {}
-    prices = {}
-    for code, q in quotes.items():
-        if q and isinstance(q, dict) and q.get("price"):
-            prices[code] = float(q["price"])
-    return prices
+    return _fresh_quote_prices(quotes)
 
 
 # ──────────────────────────── 候选加载 ────────────────────────────
@@ -176,10 +201,7 @@ def step_once(open_allowed: bool | None = None) -> dict:
         return {"status": "running", "actions": [], "reason": "no_codes"}
 
     quotes = db_cache.quote_get_many(list(watch_codes)) or {}
-    prices = {}
-    for code, q in quotes.items():
-        if q and isinstance(q, dict) and q.get("price"):
-            prices[code] = float(q["price"])
+    prices = _fresh_quote_prices(quotes)
 
     actions = []
 
@@ -195,11 +217,26 @@ def step_once(open_allowed: bool | None = None) -> dict:
                 actions.append({"side": "sell", **tr})
             state = _paper.load_portfolio() or state  # reload after mutate
 
-    # 2) 开仓信号(仅盘中)
+    # 2) 开仓信号(仅盘中)。任何风险熔断只禁止新开仓，不阻断已有仓位的止损/止盈。
     if open_allowed and candidates:
         state = _paper.load_portfolio() or state
         held_codes = set(state.get("positions", {}).keys())
         n_pos = len(held_codes)
+        missing_held_quotes = held_codes - prices.keys()
+        halt_reason = state.get("risk_halt")
+        if not halt_reason and missing_held_quotes:
+            halt_reason = "missing_or_stale_held_quotes"
+        if not halt_reason:
+            halt_reason = _risk_halt_reason(state, prices)
+            if halt_reason:
+                state["risk_halt"] = halt_reason
+                _paper.save_portfolio(state)
+                logger.error(f"quant.live: risk halt activated: {halt_reason}")
+        if halt_reason:
+            logger.warning(f"quant.live: opening blocked: {halt_reason}")
+            return {"status": "running", "actions": actions, "n_actions": len(actions),
+                    "prices": len(prices), "candidates": len(candidates),
+                    "risk_halt": halt_reason}
         for cand in sorted(candidates, key=lambda c: c.get("score", 0), reverse=True):
             if MAX_POSITIONS > 0 and n_pos >= MAX_POSITIONS:
                 break
@@ -212,6 +249,20 @@ def step_once(open_allowed: bool | None = None) -> dict:
             if not _check_buy(cand, price):
                 continue
             levels = cand.get("levels") or {}
+            current_equity = _paper.equity(state, prices)
+            current_exposure = sum(
+                state["positions"][held].get("volume", 0) * prices[held]
+                for held in held_codes
+            )
+            estimated_volume = _paper.compute_volume(
+                current_equity, price, float(levels.get("stop") or 0),
+                state.get("cash", 0), RISK_PCT, MAX_POS_PCT,
+            )
+            if estimated_volume < _paper.LOT:
+                continue
+            if current_exposure + estimated_volume * price > current_equity * MAX_TOTAL_POS_PCT:
+                logger.info(f"quant.live: {code} skipped (portfolio exposure cap)")
+                continue
             tr = _paper.execute_buy(
                 state, code, cand.get("name", ""), price,
                 levels=levels, sources=cand.get("sources") or [],
@@ -225,6 +276,30 @@ def step_once(open_allowed: bool | None = None) -> dict:
 
     return {"status": "running", "actions": actions, "n_actions": len(actions),
             "prices": len(prices), "candidates": len(candidates)}
+
+
+def _risk_halt_reason(state: dict, prices: dict[str, float]) -> str | None:
+    """根据已实现快照评估单日亏损和历史峰值回撤；返回熔断原因。"""
+    positions = state.get("positions", {})
+    if any(code not in prices for code in positions):
+        return "missing_or_stale_held_quotes"
+    current_equity = _paper.equity(state, prices)
+    if not math.isfinite(current_equity) or current_equity <= 0:
+        return "invalid_portfolio_equity"
+
+    today = _now().date().isoformat()
+    snapshots = _paper.load_snapshots() or []
+    prior = [s for s in snapshots if s.get("date", "") < today and s.get("equity")]
+    initial = float(state.get("initial_capital") or DEFAULT_CAPITAL)
+    day_start = float(max(prior, key=lambda s: s["date"])["equity"]) if prior else initial
+    peak = max([initial] + [float(s.get("equity") or 0) for s in snapshots])
+    if day_start > 0 and current_equity <= day_start * (1 - MAX_DAILY_LOSS_PCT):
+        loss_pct = (day_start - current_equity) / day_start
+        return f"daily_loss_limit:{loss_pct:.2%}"
+    if peak > 0 and current_equity <= peak * (1 - MAX_DRAWDOWN_PCT):
+        drawdown = (peak - current_equity) / peak
+        return f"max_drawdown_limit:{drawdown:.2%}"
+    return None
 
 
 # ──────────────────────────── 主循环 ────────────────────────────

@@ -70,3 +70,14 @@ as an exchange session. Weekends and exchange holidays are skipped. If the
 calendar dependency is unavailable or the date cannot be evaluated, the helper
 fails closed (no trading session is assumed). The `api` optional dependency
 set already includes `exchange-calendars`.
+
+
+## Trading date and timezone
+
+The live loop, quote-age checks, daily snapshots, and pipeline scheduler normalize
+their clock to `Asia/Shanghai` (UTC+8), independent of the host/container timezone.
+The XSHG calendar is a core runtime dependency. The live loop and snapshot writer
+skip exchange holidays, and the pipeline rejects non-session dates unless an
+operator explicitly invokes `run_once(..., force=True)` for a deliberate replay
+or backfill. If the calendar lookup fails, the live loop remains closed and the
+scheduler raises rather than spinning forever while searching for a session.

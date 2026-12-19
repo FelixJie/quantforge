@@ -134,6 +134,8 @@ def update_portfolio_fields(**fields: Any) -> dict | None:
             [_PORTFOLIO_KEY], mutate,
             idempotency_key=key, request_hash=fingerprint,
             ttl_seconds=_TTL, category=_CATEGORY,
+            event_type="portfolio_status",
+            event_payload={"fields": fields},
         )
     except Exception as exc:
         logger.exception(f"paper.update_portfolio_fields failed: {exc}")
@@ -844,6 +846,8 @@ def maybe_daily_snapshot(state: dict, prices: dict[str, float]) -> dict | None:
             [_PORTFOLIO_KEY, _SNAPSHOTS_KEY], mutate,
             idempotency_key=idempotency_key, request_hash=request_hash,
             ttl_seconds=_SNAP_TTL, category=_CATEGORY,
+            event_type="daily_snapshot",
+            event_payload={"portfolio_id": portfolio_id, "date": today},
         )
     except Exception as exc:
         logger.exception(f"paper.snapshot: atomic write failed: {exc}")

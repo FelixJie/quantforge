@@ -1045,7 +1045,7 @@ def atomic_update_json(
         raise ValueError("idempotency_key exceeds 200 characters")
     if not isinstance(request_hash, str) or len(request_hash) != 64:
         raise ValueError("request_hash must be a SHA-256 hex digest")
-    if not keys or len(set(keys)) != len(keys):
+    if not keys or len(dict.fromkeys(keys)) != len(keys):
         raise ValueError("keys must be a non-empty unique list")
 
     with _write_lock:

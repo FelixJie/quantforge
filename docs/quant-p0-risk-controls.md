@@ -60,3 +60,13 @@ availability remains essential for timely exits.
    is allowed to open new positions again. Do not clear it automatically.
 4. Run the targeted GitHub Actions tests and review the PR diff before merging.
 5. No production deployment or real-money trading action is part of this PR.
+
+
+## Exchange calendar
+
+Both the live entry loop and daily pipeline scheduler now use the XSHG trading
+calendar from `exchange_calendars`, rather than treating every Monday–Friday
+as an exchange session. Weekends and exchange holidays are skipped. If the
+calendar dependency is unavailable or the date cannot be evaluated, the helper
+fails closed (no trading session is assumed). The `api` optional dependency
+set already includes `exchange-calendars`.

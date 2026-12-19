@@ -28,7 +28,10 @@ from __future__ import annotations
 
 import copy
 import datetime as _dt
+import hashlib
+import json
 import math
+import uuid
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -100,6 +103,49 @@ def save_portfolio(state: dict) -> None:
     state["updated_at"] = _now_cn().isoformat(timespec="seconds")
     db_cache.set(_PORTFOLIO_KEY, state, _TTL, _CATEGORY)
 
+def update_portfolio_fields(**fields: Any) -> dict | None:
+    """在数据库事务内合并运行状态字段，避免旧快照覆盖刚成交的持仓。"""
+    allowed = {"status", "risk_halt"}
+    if not fields or not set(fields).issubset(allowed):
+        return None
+    if "status" in fields and fields["status"] not in {"running", "stopped"}:
+        return None
+    if "risk_halt" in fields and fields["risk_halt"] is not None:
+        if not isinstance(fields["risk_halt"], str) or not fields["risk_halt"]:
+            return None
+
+    from quantforge.data.storage import db_cache
+    key = f"portfolio-fields:{uuid.uuid4().hex}"
+    fingerprint = hashlib.sha256(
+        json.dumps(fields, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+    def mutate(current: dict) -> tuple[dict, dict | None]:
+        latest = current.get(_PORTFOLIO_KEY)
+        if not isinstance(latest, dict):
+            return {}, None
+        updated = copy.deepcopy(latest)
+        updated.update(fields)
+        updated["updated_at"] = _now_cn().isoformat(timespec="seconds")
+        return {_PORTFOLIO_KEY: updated}, {"updated_fields": sorted(fields)}
+
+    try:
+        outcome = db_cache.atomic_update_json(
+            [_PORTFOLIO_KEY], mutate,
+            idempotency_key=key, request_hash=fingerprint,
+            ttl_seconds=_TTL, category=_CATEGORY,
+        )
+    except Exception as exc:
+        logger.exception(f"paper.update_portfolio_fields failed: {exc}")
+        return None
+    if outcome.get("status") == "applied":
+        return outcome.get("records", {}).get(_PORTFOLIO_KEY)
+    if outcome.get("status") == "duplicate":
+        return db_cache.get(_PORTFOLIO_KEY, _TTL)
+    return None
+
+
+
 def load_trades() -> list[dict]:
     from quantforge.data.storage import db_cache
     return db_cache.get(_TRADES_KEY, _TTL) or []
@@ -151,6 +197,7 @@ def init_portfolio(capital: float = DEFAULT_CAPITAL, status: str = "running") ->
     """初始化/重置组合:清空持仓与流水,现金=本金。"""
     state = {
         "started_at": _now_cn().isoformat(timespec="seconds"),
+        "portfolio_id": uuid.uuid4().hex,
         "status": status,
         "initial_capital": float(capital),
         "cash": float(capital),
@@ -313,22 +360,93 @@ def _apply_buy(
     }
 
 
-def _persist_execution(state: dict, trade: dict) -> bool:
-    """原子写入组合与流水，避免中断后出现单边成交记录。"""
+def _execute_order_atomic(
+    state: dict,
+    *,
+    side: str,
+    request: dict,
+    idempotency_key: str | None,
+    apply_order: Any,
+) -> dict | None:
+    """在 SQLite 写锁内读取最新账本、执行订单、写入组合/流水及幂等记录。"""
     from quantforge.data.storage import db_cache
-    state["updated_at"] = _now_cn().isoformat(timespec="seconds")
-    trades = load_trades()
-    trades.append(trade)
-    if len(trades) > _MAX_TRADES:
-        trades = trades[-_MAX_TRADES:]
-    set_many = getattr(db_cache, "set_many", None)
-    if not callable(set_many):
-        logger.error("paper: storage backend lacks atomic set_many; refusing execution")
-        return False
-    return bool(set_many([
-        (_PORTFOLIO_KEY, state, _TTL, _CATEGORY),
-        (_TRADES_KEY, trades, _TTL, _CATEGORY),
-    ]))
+
+    atomic_update = getattr(db_cache, "atomic_update_json", None)
+    if not callable(atomic_update):
+        logger.error("paper: storage backend lacks atomic_update_json; refusing execution")
+        return None
+
+    key = idempotency_key or uuid.uuid4().hex
+    fingerprint = hashlib.sha256(
+        json.dumps(request, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                   default=str).encode("utf-8")
+    ).hexdigest()
+
+    def mutate(current: dict) -> tuple[dict, dict | None]:
+        latest = current.get(_PORTFOLIO_KEY)
+        if not isinstance(latest, dict):
+            return {}, None
+        working = copy.deepcopy(latest)
+        for position in working.get("positions", {}).values():
+            if isinstance(position, dict):
+                _migrate_position(position)
+        if side == "buy" and working.get("risk_halt"):
+            logger.warning("paper: risk halt is active; refusing new entries")
+            return {}, None
+        if audit_portfolio(working):
+            logger.error("paper: ledger audit failed before order; refusing mutation")
+            return {}, None
+        trade = apply_order(working)
+        if trade is None:
+            return {}, None
+        trades = current.get(_TRADES_KEY) or []
+        if not isinstance(trades, list):
+            logger.error("paper: trade history malformed; refusing order")
+            return {}, None
+        updated_trades = [*trades, trade]
+        if len(updated_trades) > _MAX_TRADES:
+            updated_trades = updated_trades[-_MAX_TRADES:]
+        working["updated_at"] = _now_cn().isoformat(timespec="seconds")
+        return {
+            _PORTFOLIO_KEY: working,
+            _TRADES_KEY: updated_trades,
+        }, trade
+
+    try:
+        outcome = atomic_update(
+            [_PORTFOLIO_KEY, _TRADES_KEY],
+            mutate,
+            idempotency_key=key,
+            request_hash=fingerprint,
+            ttl_seconds=_TTL,
+            category=_CATEGORY,
+        )
+    except Exception as exc:
+        logger.exception(f"paper.{side}: atomic execution failed: {exc}")
+        return None
+
+    status = outcome.get("status")
+    if status == "applied":
+        committed = outcome.get("records", {}).get(_PORTFOLIO_KEY)
+        if isinstance(committed, dict):
+            state.clear()
+            state.update(copy.deepcopy(committed))
+        return outcome.get("result")
+    if status == "duplicate":
+        # A retry after a lost response returns the original fill without replaying it.
+        latest = db_cache.get(_PORTFOLIO_KEY, _TTL)
+        if isinstance(latest, dict):
+            state.clear()
+            state.update(latest)
+        result = outcome.get("result")
+        if isinstance(result, dict):
+            return {**result, "_idempotent_replay": True}
+        return None
+    if status == "conflict":
+        logger.error(f"paper.{side}: idempotency key reused with different order payload")
+    elif status == "rejected":
+        logger.debug(f"paper.{side}: order rejected by validation or risk controls")
+    return None
 
 
 def execute_buy(
@@ -342,21 +460,66 @@ def execute_buy(
     volume: int | None = None,
     risk_pct: float = DEFAULT_RISK_PCT,
     max_pos_pct: float = DEFAULT_MAX_POS_PCT,
+    idempotency_key: str | None = None,
+    max_total_pos_pct: float | None = None,
+    portfolio_prices: dict[str, float] | None = None,
+    max_positions: int | None = None,
 ) -> dict | None:
-    """市价买入(落库)。volume=None 则按风险等额 sizing。返回交易记录或 None。"""
-    before = copy.deepcopy(state)
-    trade = _apply_buy(state, code, name, price, levels, sources, reason,
-                      volume, risk_pct, max_pos_pct)
-    if trade is None:
-        state.clear()
-        state.update(before)
-        logger.debug(f"paper.buy {code}: skipped (sizing/cash/price)")
-        return None
-    if not _persist_execution(state, trade):
-        state.clear()
-        state.update(before)
-        return None
-    logger.info(f"paper.buy {code} {trade['volume']}@{price} reason={reason} cash={state['cash']:.0f}")
+    """市价买入；提供稳定 idempotency_key，可在事务内复核组合约束。"""
+    request = {
+        "side": "buy", "code": code, "name": name, "price": price,
+        "levels": levels, "sources": sources or [], "reason": reason,
+        "volume": volume, "risk_pct": risk_pct, "max_pos_pct": max_pos_pct,
+        "max_total_pos_pct": max_total_pos_pct, "max_positions": max_positions,
+    }
+
+    def apply_buy(working: dict) -> dict | None:
+        positions = working.get("positions", {})
+        if max_positions is not None and max_positions > 0:
+            if code not in positions and len(positions) >= max_positions:
+                return None
+        if max_total_pos_pct is not None:
+            if not _finite_positive(max_total_pos_pct) or max_total_pos_pct > 1:
+                return None
+            prices = dict(portfolio_prices or {})
+            prices[code] = price
+            if any(held not in prices or not _finite_positive(prices[held]) for held in positions):
+                return None
+            current_equity = equity(working, prices)
+            if not _finite_positive(current_equity):
+                return None
+            current_exposure = sum(
+                float(pos.get("volume", 0)) * float(prices[held])
+                for held, pos in positions.items()
+            )
+            proposed_volume = volume
+            if proposed_volume is None:
+                proposed_volume = compute_volume(
+                    current_equity, price, levels.get("stop", price),
+                    working.get("cash", 0), risk_pct, max_pos_pct,
+                )
+            if (
+                isinstance(proposed_volume, bool)
+                or not isinstance(proposed_volume, int)
+                or proposed_volume < LOT
+                or current_exposure + proposed_volume * price
+                > current_equity * max_total_pos_pct
+            ):
+                return None
+        return _apply_buy(
+            working, code, name, price, levels, sources, reason,
+            volume, risk_pct, max_pos_pct,
+        )
+
+    trade = _execute_order_atomic(
+        state, side="buy", request=request, idempotency_key=idempotency_key,
+        apply_order=apply_buy,
+    )
+    if trade:
+        logger.info(
+            f"paper.buy {code} {trade['volume']}@{price} reason={reason} "
+            f"cash={state['cash']:.0f}"
+        )
     return trade
 
 
@@ -453,26 +616,25 @@ def execute_sell(
     price: float,
     reason: str = "signal",
     volume: int | None = None,
+    idempotency_key: str | None = None,
 ) -> dict | None:
-    """市价卖出(落库)。volume=None 全平可卖部分。返回交易记录或 None(无持仓/T+1 全冻结)。
-
-    T+1:只卖 date<today 的 lot;FIFO 扣减。当日买入的 lot 冻结不可卖。
-    """
-    before = copy.deepcopy(state)
-    trade = _apply_sell(state, code, price, reason, volume)
-    if trade is None:
-        state.clear()
-        state.update(before)
-        logger.debug(f"paper.sell {code}: skipped (no pos / T+1 frozen / price)")
-        return None
-    if not _persist_execution(state, trade):
-        state.clear()
-        state.update(before)
-        return None
-    logger.info(f"paper.sell {code} {trade['volume']}@{price} reason={reason} "
-                f"pnl={trade['realized_pnl']:.0f}"
-                f"{' [T+1 partial]' if trade.get('t1_partial') else ''}")
+    """市价卖出；提供稳定 idempotency_key 可安全重试。"""
+    request = {
+        "side": "sell", "code": code, "price": price,
+        "reason": reason, "volume": volume,
+    }
+    trade = _execute_order_atomic(
+        state, side="sell", request=request, idempotency_key=idempotency_key,
+        apply_order=lambda working: _apply_sell(working, code, price, reason, volume),
+    )
+    if trade:
+        logger.info(
+            f"paper.sell {code} {trade['volume']}@{price} reason={reason} "
+            f"pnl={trade['realized_pnl']:.0f}"
+            f"{' [T+1 partial]' if trade.get('t1_partial') else ''}"
+        )
     return trade
+
 
 
 def audit_portfolio(state: dict, *, tolerance: float = 0.01) -> list[str]:
@@ -601,16 +763,67 @@ def take_snapshot(state: dict, prices: dict[str, float]) -> dict:
     }
 
 def maybe_daily_snapshot(state: dict, prices: dict[str, float]) -> dict | None:
-    """每日一条快照(幂等:同日已存则跳过)。返回新快照或 None。"""
+    """并发安全的每日收盘快照；同一组合/交易日只允许一个进程写入。"""
+    from quantforge.data.storage import db_cache
+
     today = _today_cn()
-    snaps = load_snapshots()
-    if snaps and snaps[-1].get("date") == today:
+    portfolio_id = state.get("portfolio_id") or state.get("started_at") or "legacy"
+    idempotency_key = f"snapshot:{portfolio_id}:{today}"
+    request_hash = hashlib.sha256(
+        json.dumps({"portfolio_id": portfolio_id, "date": today},
+                   sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+    def mutate(current: dict) -> tuple[dict, dict | None]:
+        latest = current.get(_PORTFOLIO_KEY)
+        snapshots = current.get(_SNAPSHOTS_KEY) or []
+        if not isinstance(latest, dict) or not isinstance(snapshots, list):
+            return {}, None
+        positions = latest.get("positions")
+        if not isinstance(positions, dict):
+            return {}, None
+        for position in positions.values():
+            if isinstance(position, dict):
+                _migrate_position(position)
+        if audit_portfolio(latest):
+            logger.error("paper.snapshot: portfolio audit failed; refusing snapshot")
+            return {}, None
+        latest_id = latest.get("portfolio_id") or latest.get("started_at") or "legacy"
+        if latest_id != portfolio_id:
+            return {}, None
+        if any(item.get("date") == today for item in snapshots if isinstance(item, dict)):
+            return {
+                _SNAPSHOTS_KEY: snapshots,
+            }, {"skipped": True}
+        held_codes = set(latest.get("positions", {}))
+        if any(code not in prices or not _finite_positive(prices[code]) for code in held_codes):
+            logger.warning("paper.snapshot: missing/stale holding quote; refusing incomplete snapshot")
+            return {}, None
+        snap = take_snapshot(latest, prices)
+        updated = [*snapshots, snap]
+        if len(updated) > _MAX_SNAPSHOTS:
+            updated = updated[-_MAX_SNAPSHOTS:]
+        return {
+            _SNAPSHOTS_KEY: updated,
+        }, snap
+
+    try:
+        outcome = db_cache.atomic_update_json(
+            [_PORTFOLIO_KEY, _SNAPSHOTS_KEY], mutate,
+            idempotency_key=idempotency_key, request_hash=request_hash,
+            ttl_seconds=_SNAP_TTL, category=_CATEGORY,
+        )
+    except Exception as exc:
+        logger.exception(f"paper.snapshot: atomic write failed: {exc}")
         return None
-    snap = take_snapshot(state, prices)
-    snaps.append(snap)
-    if len(snaps) > _MAX_SNAPSHOTS:
-        snaps = snaps[-_MAX_SNAPSHOTS:]
-    _save_snapshots(snaps)
-    logger.info(f"paper.snapshot: {today} equity={snap['equity']:.0f} "
-                f"pnl%={snap['total_pnl_pct']} n_pos={snap['n_positions']}")
+    if outcome.get("status") != "applied":
+        return None
+    snap = outcome.get("result")
+    if not isinstance(snap, dict) or snap.get("skipped"):
+        return None
+    logger.info(
+        f"paper.snapshot: {today} equity={snap['equity']:.0f} "
+        f"pnl%={snap['total_pnl_pct']} n_pos={snap['n_positions']}"
+    )
     return snap
+

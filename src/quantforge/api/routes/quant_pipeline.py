@@ -190,8 +190,10 @@ async def paper_start(_: dict = Depends(get_current_user)) -> dict:
     if not state:
         state = _paper.init_portfolio(_live.DEFAULT_CAPITAL, status="running")
     else:
-        state["status"] = "running"
-        _paper.save_portfolio(state)
+        updated = _paper.update_portfolio_fields(status="running")
+        if not updated:
+            raise HTTPException(503, "无法安全更新虚拟盘状态")
+        state = updated
     return {"status": "running", "started_at": state.get("started_at")}
 
 
@@ -202,8 +204,8 @@ async def paper_stop(_: dict = Depends(get_current_user)) -> dict:
     state = _paper.load_portfolio()
     if not state:
         return {"status": "none"}
-    state["status"] = "stopped"
-    _paper.save_portfolio(state)
+    if not _paper.update_portfolio_fields(status="stopped"):
+        raise HTTPException(503, "无法安全暂停虚拟盘")
     return {"status": "stopped"}
 
 

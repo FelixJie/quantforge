@@ -1,7 +1,9 @@
 """Atomic multi-key cache persistence tests."""
 from __future__ import annotations
 
+import hashlib
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from quantforge.data.storage import db_cache
 
@@ -40,3 +42,118 @@ def test_set_many_rolls_back_every_entry_when_one_write_fails(monkeypatch, tmp_p
     assert ok is False
     assert db_cache.get("good", 3600) is None
     assert db_cache.get("bad", 3600) is None
+
+
+def _counter_update(current):
+    current_value = (current.get("counter") or {}).get("value", 0)
+    updated = {"counter": {"value": current_value + 1}}
+    return updated, {"value": current_value + 1}
+
+
+def _atomic_call(key: str, request_hash: str):
+    return db_cache.atomic_update_json(
+        ["counter"],
+        _counter_update,
+        idempotency_key=key,
+        request_hash=request_hash,
+        ttl_seconds=3600,
+        category="test",
+    )
+
+
+def test_atomic_update_json_applies_once_and_returns_duplicate(monkeypatch, tmp_path):
+    _use_temp_db(monkeypatch, tmp_path)
+    digest = hashlib.sha256(b"order-1").hexdigest()
+
+    first = _atomic_call("order-1", digest)
+    retry = _atomic_call("order-1", digest)
+
+    assert first["status"] == "applied"
+    assert first["result"] == {"value": 1}
+    assert retry["status"] == "duplicate"
+    assert retry["result"] == {"value": 1}
+    assert db_cache.get("counter", 3600) == {"value": 1}
+
+
+def test_atomic_update_json_rejects_key_reuse_with_different_request(monkeypatch, tmp_path):
+    _use_temp_db(monkeypatch, tmp_path)
+    first_hash = hashlib.sha256(b"order-original").hexdigest()
+    changed_hash = hashlib.sha256(b"order-changed").hexdigest()
+
+    assert _atomic_call("stable-order-id", first_hash)["status"] == "applied"
+    conflict = _atomic_call("stable-order-id", changed_hash)
+
+    assert conflict["status"] == "conflict"
+    assert db_cache.get("counter", 3600) == {"value": 1}
+
+
+def test_atomic_update_json_serializes_concurrent_distinct_orders(monkeypatch, tmp_path):
+    _use_temp_db(monkeypatch, tmp_path)
+    calls = [
+        (f"order-{i}", hashlib.sha256(f"order-{i}".encode()).hexdigest())
+        for i in range(12)
+    ]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda args: _atomic_call(*args), calls))
+
+    assert all(result["status"] == "applied" for result in results)
+    assert db_cache.get("counter", 3600) == {"value": 12}
+
+
+def test_atomic_update_json_deduplicates_concurrent_retries(monkeypatch, tmp_path):
+    _use_temp_db(monkeypatch, tmp_path)
+    digest = hashlib.sha256(b"same-order").hexdigest()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: _atomic_call("same-order", digest), range(12)))
+
+    assert sum(result["status"] == "applied" for result in results) == 1
+    assert sum(result["status"] == "duplicate" for result in results) == 11
+    assert db_cache.get("counter", 3600) == {"value": 1}
+
+
+def test_atomic_update_json_rolls_back_cache_write_if_idempotency_insert_fails(
+    monkeypatch, tmp_path,
+):
+    _use_temp_db(monkeypatch, tmp_path)
+    conn = db_cache._conn()
+    conn.execute("""
+        CREATE TRIGGER reject_order_ledger BEFORE INSERT ON quant_order_idempotency
+        BEGIN SELECT RAISE(ABORT, 'forced idempotency ledger failure'); END;
+    """)
+    digest = hashlib.sha256(b"rollback-order").hexdigest()
+
+    try:
+        _atomic_call("rollback-order", digest)
+    except Exception as exc:
+        assert "forced idempotency ledger failure" in str(exc)
+    else:
+        raise AssertionError("expected atomic idempotency insert to fail")
+
+    assert db_cache.get("counter", 3600) is None
+    assert db_cache._conn().execute(
+        "SELECT COUNT(*) FROM quant_order_idempotency"
+    ).fetchone()[0] == 0
+
+
+def test_atomic_update_json_can_read_multiple_keys_and_write_a_subset(monkeypatch, tmp_path):
+    _use_temp_db(monkeypatch, tmp_path)
+    db_cache.set("counter", {"value": 4}, 3600, "test")
+    db_cache.set("untouched", {"keep": True}, 3600, "test")
+
+    def update_one(current):
+        return {"counter": {"value": current["counter"]["value"] + 1}}, {"ok": True}
+
+    result = db_cache.atomic_update_json(
+        ["counter", "untouched"],
+        update_one,
+        idempotency_key="subset-write",
+        request_hash=hashlib.sha256(b"subset-write").hexdigest(),
+        ttl_seconds=3600,
+        category="test",
+    )
+
+    assert result["status"] == "applied"
+    assert db_cache.get("counter", 3600) == {"value": 5}
+    assert db_cache.get("untouched", 3600) == {"keep": True}

@@ -24,6 +24,7 @@ from quantforge.quant.signals import collect_all
 from quantforge.quant.fusion import fuse, DEFAULT_WEIGHTS
 from quantforge.quant.report import build_report
 from quantforge.quant.signals import _BENCHMARK_CODE
+from quantforge.quant.calendar import is_a_share_trading_day
 
 # cache_entries TTL:7 天
 _TTL = 7 * 86400
@@ -129,11 +130,12 @@ def _finish_stage(status: dict, stage: str, t0: float) -> None:
 # ──────────────────────────── 调度时序 ────────────────────────────
 
 def _is_weekday(d: _dt.datetime) -> bool:
-    return d.weekday() < 5  # Mon-Fri
+    """兼容旧函数名；实际按上交所交易日历判断，节假日不运行。"""
+    return is_a_share_trading_day(d.date())
 
 
 def _next_run_time(now: _dt.datetime) -> _dt.datetime:
-    """下一个运行时刻:工作日 15:30(可配);当天已过则次日。周末跳到周一。"""
+    """下一个运行时刻:下一个 A 股交易日 15:30(可配);跳过周末和法定休市日。"""
     target = now.replace(hour=_start_hour(), minute=_start_minute(), second=0, microsecond=0)
     if now < target and _is_weekday(now):
         return target

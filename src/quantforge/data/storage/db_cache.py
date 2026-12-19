@@ -66,9 +66,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 import sqlite3
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1252,6 +1255,181 @@ def audit_quant_order_events() -> dict:
         and report["event_count"] == report["idempotency_count"]
     )
     return report
+
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_database_backup(
+    source: str | Path,
+    *,
+    expected_sha256: str | None = None,
+) -> dict:
+    """Verify a SQLite backup without modifying it."""
+    path = Path(source).expanduser().resolve()
+    if not path.is_file():
+        return {"ok": False, "error": "backup_not_found", "path": str(path)}
+    digest = _sha256_file(path)
+    if expected_sha256 and digest.lower() != expected_sha256.strip().lower():
+        return {
+            "ok": False, "error": "sha256_mismatch", "path": str(path),
+            "sha256": digest,
+        }
+
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=10)
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        foreign_key_issues = conn.execute("PRAGMA foreign_key_check").fetchall()
+        tables = {
+            row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        counts = {}
+        for table in ("cache_entries", "quant_order_idempotency", "quant_order_events"):
+            if table in tables:
+                counts[table] = int(
+                    conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                )
+            else:
+                counts[table] = 0
+
+        event_mismatches = 0
+        payload_mismatches = 0
+        if {"quant_order_idempotency", "quant_order_events"}.issubset(tables):
+            row = conn.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM quant_order_idempotency i
+                     LEFT JOIN quant_order_events e USING(idempotency_key)
+                     WHERE e.idempotency_key IS NULL) +
+                    (SELECT COUNT(*) FROM quant_order_events e
+                     LEFT JOIN quant_order_idempotency i USING(idempotency_key)
+                     WHERE i.idempotency_key IS NULL) +
+                    (SELECT COUNT(*) FROM quant_order_idempotency i
+                     JOIN quant_order_events e USING(idempotency_key)
+                     WHERE i.request_hash != e.request_hash
+                        OR i.result_payload != e.result_payload)
+                """
+            ).fetchone()
+            event_mismatches = int(row[0])
+            for event in conn.execute(
+                "SELECT request_hash, event_payload FROM quant_order_events "
+                "WHERE event_type='order'"
+            ):
+                try:
+                    payload = json.loads(event["event_payload"])
+                    canonical = json.dumps(
+                        payload, ensure_ascii=False, sort_keys=True,
+                        separators=(",", ":"), default=str,
+                    ).encode("utf-8")
+                    if hashlib.sha256(canonical).hexdigest() != event["request_hash"]:
+                        payload_mismatches += 1
+                except (TypeError, ValueError):
+                    payload_mismatches += 1
+        ok = (
+            integrity == "ok" and not foreign_key_issues
+            and event_mismatches == 0 and payload_mismatches == 0
+        )
+        return {
+            "ok": ok,
+            "path": str(path),
+            "sha256": digest,
+            "integrity_check": integrity,
+            "foreign_key_issues": len(foreign_key_issues),
+            "event_ledger_mismatches": event_mismatches,
+            "event_payload_mismatches": payload_mismatches,
+            "counts": counts,
+        }
+    except (sqlite3.DatabaseError, OSError) as exc:
+        return {
+            "ok": False, "error": "invalid_sqlite_backup",
+            "path": str(path), "detail": str(exc), "sha256": digest,
+        }
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def backup_database(destination: str | Path) -> dict:
+    """Create a consistent online SQLite backup and atomically publish the file."""
+    target = Path(destination).expanduser().resolve()
+    source = _DB_PATH.expanduser().resolve()
+    if target == source:
+        raise ValueError("backup destination must differ from the active database path")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with _write_lock:
+            source_conn = _conn()
+            backup_conn = sqlite3.connect(temporary, timeout=30.0)
+            try:
+                source_conn.backup(backup_conn)
+            finally:
+                backup_conn.close()
+        with temporary.open("rb+") as stream:
+            os.fsync(stream.fileno())
+        verified = verify_database_backup(temporary)
+        if not verified.get("ok"):
+            raise RuntimeError(f"SQLite backup verification failed: {verified}")
+        os.replace(temporary, target)
+        verified["path"] = str(target)
+        return verified
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            logger.warning(f"could not remove temporary backup file: {temporary}")
+
+
+def restore_database_backup(
+    source: str | Path,
+    target: str | Path | None = None,
+    *,
+    expected_sha256: str | None = None,
+    offline_confirmed: bool = False,
+) -> dict:
+    """Restore a verified backup; caller must stop every process using the target DB."""
+    if not offline_confirmed:
+        raise RuntimeError(
+            "restore requires offline_confirmed=True after stopping all QuantForge processes"
+        )
+    backup_path = Path(source).expanduser().resolve()
+    target_path = Path(target).expanduser().resolve() if target else _DB_PATH.resolve()
+    if backup_path == target_path:
+        raise ValueError("restore source and target must be different files")
+    current_conn = getattr(_local, "conn", None)
+    if target_path == _DB_PATH.resolve() and current_conn is not None:
+        raise RuntimeError("close the current thread's SQLite connection before restore")
+
+    verification = verify_database_backup(
+        backup_path, expected_sha256=expected_sha256,
+    )
+    if not verification.get("ok"):
+        raise RuntimeError(f"refusing to restore an invalid backup: {verification}")
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target_path.with_name(f".{target_path.name}.{uuid.uuid4().hex}.restore")
+    try:
+        shutil.copy2(backup_path, temporary)
+        with temporary.open("rb+") as stream:
+            os.fsync(stream.fileno())
+        os.replace(temporary, target_path)
+        Path(f"{target_path}-wal").unlink(missing_ok=True)
+        Path(f"{target_path}-shm").unlink(missing_ok=True)
+        restored = verify_database_backup(target_path, expected_sha256=verification["sha256"])
+        if not restored.get("ok"):
+            raise RuntimeError(f"restored database failed verification: {restored}")
+        return restored
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def set_many(entries: list[tuple[str, Any, int, str]]) -> bool:

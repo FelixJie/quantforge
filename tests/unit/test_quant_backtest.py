@@ -193,3 +193,23 @@ def test_backtest_cash_constraint():
     # if trades occurred, they should be well-formed
     for t in res["trades"]:
         assert "side" in t and "code" in t and "date" in t
+
+
+# Point-in-time signal selection and input safety
+def test_rank_candidates_has_no_same_day_fallback():
+    scores = {"600000": {"2025-01-02": 9.0}, "000001": {"2025-01-02": 8.0}}
+    assert bt_mod._rank_candidates(scores, None, 10) == []
+    assert bt_mod._rank_candidates(scores, "2025-01-01", 10) == []
+    assert bt_mod._rank_candidates(scores, "2025-01-02", 1) == [("600000", 9.0)]
+
+def test_rank_candidates_is_deterministic_and_filters_nan():
+    scores = {"600001": {"2025-01-02": 5.0}, "000001": {"2025-01-02": 5.0}, "600002": {"2025-01-02": float("nan")}}
+    assert bt_mod._rank_candidates(scores, "2025-01-02", 10) == [("000001", 5.0), ("600001", 5.0)]
+
+@pytest.mark.parametrize("kwargs", [{"start": "2025-08-01", "end": "2025-03-15"}, {"initial_capital": 0}, {"top_n": 0}, {"risk_pct": 0.1}, {"max_positions": 0}, {"max_total_pos_pct": 1.1}, {"slippage_bps": 201}])
+def test_backtest_rejects_invalid_config(kwargs):
+    args = dict(codes=["600000"], start="2025-03-15", end="2025-08-01")
+    args.update(kwargs)
+    result = bt_mod.run_quant_backtest(**args)
+    assert result["error"] == "invalid backtest parameters"
+

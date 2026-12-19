@@ -81,3 +81,12 @@ skip exchange holidays, and the pipeline rejects non-session dates unless an
 operator explicitly invokes `run_once(..., force=True)` for a deliberate replay
 or backfill. If the calendar lookup fails, the live loop remains closed and the
 scheduler raises rather than spinning forever while searching for a session.
+
+
+## Backtest integrity and execution assumptions
+
+The historical proxy backtest ranks entries only from the previous available session's momentum score. The first session in the requested range has no prior in-range signal and therefore cannot open a new position; it is never ranked using its own end-of-day score. This avoids same-session close-to-entry look-ahead.
+
+The backtest applies adverse execution slippage to both sides (default 5 basis points per side). Buys are priced above the signal price and sells below the stop/target trigger. Trade records retain the signal or trigger price and configured slippage.
+
+Portfolio constraints apply during simulation: maximum 10 concurrent positions, maximum 10% of equity per position, and maximum 60% aggregate market-value exposure by default. The response includes a `backtest_config` block to make assumptions visible. These are conservative simulation assumptions, not a guarantee of real execution quality.

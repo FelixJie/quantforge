@@ -1,0 +1,8 @@
+# QuantForge staging only
+This independent branch contains a public staging installer. Protect writes to this branch. Its publisher can deploy code with the staging account's privileges. Never include any local data or private credentials.
+
+Run the verified install.zip with sudo /usr/bin/python3 -I -S install.zip SERVER_IPV4 on a compatible Linux systemd host. Requires an existing readable QuantForge Python 3.12+ environment under /opt/quantforge/.venv and 700 MiB available memory for first install. The prompt expects the tester's public IPv4 address. Also restrict inbound TCP 8088 to that IP in the cloud firewall. HTTP is unencrypted. Use only disposable synthetic data. Rerun the same installer to change the allowed address.
+
+The dedicated quantforge-staging.service checks this branch every three minutes via GitHub HTTPS. It accepts application payloads only, not self-upgrades. Existing staging data is reused. Failed application startup triggers an attempt to restore the previous version. Check logs with sudo journalctl -u quantforge-staging -n 40 --no-pager. Stop with sudo systemctl disable --now quantforge-staging. Monitor available disk and memory. Data and previous application versions are under /opt/quantforge-staging/state.
+
+For subsequent previews, start with a verified release candidate from the qf-production build tool. Replace app.zip and release.json inside a fresh copy of install.zip, keeping the four Python files unchanged. Update release.json and install.sha256 in the branch and push a fast-forward commit only after verification. Never publish application changes to qf-production until the user has approved the exact staged SHA-256.

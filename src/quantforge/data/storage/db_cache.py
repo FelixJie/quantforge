@@ -1285,6 +1285,7 @@ def verify_database_backup(
     conn = None
     try:
         conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=10)
+        conn.row_factory = sqlite3.Row
         integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
         foreign_key_issues = conn.execute("PRAGMA foreign_key_check").fetchall()
         tables = {

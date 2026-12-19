@@ -213,7 +213,7 @@ def test_backup_database_creates_verified_consistent_snapshot(monkeypatch, tmp_p
         ).encode("utf-8")
     ).hexdigest()
     db_cache.atomic_update_json(
-        ["backup-counter"], _counter_update,
+        ["counter"], _counter_update,
         idempotency_key="backup-event", request_hash=digest,
         ttl_seconds=3600, category="test", event_type="order",
         event_payload=event_payload,
@@ -294,7 +294,7 @@ def test_backup_verification_detects_event_payload_tampering(monkeypatch, tmp_pa
         ).encode("utf-8")
     ).hexdigest()
     db_cache.atomic_update_json(
-        ["backup-counter"], _counter_update,
+        ["counter"], _counter_update,
         idempotency_key="backup-payload-tamper", request_hash=digest,
         ttl_seconds=3600, category="test", event_type="order",
         event_payload=request,
